@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 function Navbar({
+  activePage = "Overview",
   onMenuClick,
   searchValue = "",
   onSearchChange = () => {},
@@ -59,7 +60,7 @@ function Navbar({
           <div className="breadcrumb">
             <span>Workspace</span>
             <span className="breadcrumb-divider">/</span>
-            <strong>Overview</strong>
+            <strong>{activePage}</strong>
           </div>
         </div>
 

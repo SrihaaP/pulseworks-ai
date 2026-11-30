@@ -9,6 +9,7 @@ import {
   X,
   Zap,
   ChevronDown,
+  CloudDownload,
 } from "lucide-react";
 
 const navigation = [
@@ -17,9 +18,15 @@ const navigation = [
   { label: "Projects", icon: FolderKanban },
   { label: "Team", icon: Users },
   { label: "Analytics", icon: BarChart3 },
+  { label: "External API", icon: CloudDownload },
 ];
 
-function Sidebar({ activePage, onNavigate, isOpen, onClose }) {
+function Sidebar({ activePage, onNavigate, isOpen, onClose, taskCount }) {
+  const handleNavigation = (page) => {
+    onNavigate(page);
+    onClose?.();
+  };
+
   return (
     <>
       {isOpen && (
@@ -41,32 +48,46 @@ function Sidebar({ activePage, onNavigate, isOpen, onClose }) {
             <span>AI WORKSPACE</span>
           </div>
 
-          <button className="sidebar-close" onClick={onClose} aria-label="Close sidebar">
+          <button
+            className="sidebar-close"
+            onClick={onClose}
+            aria-label="Close sidebar"
+          >
             <X size={19} />
           </button>
         </div>
 
         <button className="workspace-switcher">
           <span className="workspace-avatar">P</span>
+
           <span className="workspace-switcher-copy">
             <small>WORKSPACE</small>
             <strong>PulseWorks HQ</strong>
           </span>
+
           <ChevronDown size={16} />
         </button>
 
-        <div className="sidebar-section-label">WORKSPACE MENU</div>
+        <div className="sidebar-section-label">
+          WORKSPACE MENU
+        </div>
 
         <nav className="sidebar-nav">
           {navigation.map(({ label, icon: Icon }) => (
             <button
               key={label}
-              className={`sidebar-link ${activePage === label ? "active" : ""}`}
-              onClick={() => onNavigate(label)}
+              className={`sidebar-link ${
+                activePage === label ? "active" : ""
+              }`}
+              onClick={() => handleNavigation(label)}
             >
               <Icon size={19} strokeWidth={1.9} />
+
               <span>{label}</span>
-              {label === "Tasks" && <span className="nav-count">04</span>}
+
+              {label === "Tasks" && (
+                <span className="nav-count">{taskCount}</span>
+              )}
             </button>
           ))}
         </nav>
@@ -77,15 +98,20 @@ function Sidebar({ activePage, onNavigate, isOpen, onClose }) {
           <div className="help-icon">
             <Zap size={17} />
           </div>
+
           <strong>Work smarter</strong>
-          <p>Keep your projects moving with PulseWorks AI.</p>
+          <p>
+            Keep your projects moving with PulseWorks AI.
+          </p>
           <span>Workspace tools</span>
         </div>
 
         <div className="sidebar-bottom">
           <button
-            className={`sidebar-link ${activePage === "Settings" ? "active" : ""}`}
-            onClick={() => onNavigate("Settings")}
+            className={`sidebar-link ${
+              activePage === "Settings" ? "active" : ""
+            }`}
+            onClick={() => handleNavigation("Settings")}
           >
             <Settings size={19} />
             <span>Settings</span>
@@ -93,10 +119,12 @@ function Sidebar({ activePage, onNavigate, isOpen, onClose }) {
 
           <div className="sidebar-user">
             <span className="sidebar-user-avatar">SP</span>
+
             <span className="sidebar-user-copy">
               <strong>Srihaa P</strong>
               <small>Administrator</small>
             </span>
+
             <span className="user-status" />
           </div>
         </div>
