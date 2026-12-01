@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import multer from "multer";
 import { AppError } from "../utils/AppError.js";
 
 export function errorHandler(error, _req, res, next) {
@@ -28,6 +29,11 @@ export function errorHandler(error, _req, res, next) {
     responseError = new AppError(400, "INVALID_IDENTIFIER", "The supplied identifier is invalid");
   } else if (error?.type === "entity.parse.failed") {
     responseError = new AppError(400, "INVALID_JSON", "Request body must contain valid JSON");
+  } else if (error instanceof multer.MulterError) {
+    responseError =
+      error.code === "LIMIT_FILE_SIZE"
+        ? new AppError(413, "FILE_TOO_LARGE", "Image files cannot exceed 5 MB")
+        : new AppError(400, "INVALID_FILE_UPLOAD", "The image attachment could not be processed");
   } else if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 500) {
     responseError = new AppError(
       error.status,

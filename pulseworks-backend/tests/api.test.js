@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { Writable } from "node:stream";
+import { v2 as cloudinary } from "cloudinary";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import request from "supertest";
 
@@ -18,6 +20,9 @@ before(async () => {
   process.env.JWT_SECRET = "integration-test-secret-with-at-least-32-chars";
   process.env.JWT_EXPIRES_IN = "1h";
   process.env.CORS_ORIGINS = "http://localhost:5173";
+  process.env.CLOUDINARY_CLOUD_NAME = "test-cloud";
+  process.env.CLOUDINARY_API_KEY = "test-api-key";
+  process.env.CLOUDINARY_API_SECRET = "test-api-secret";
 
   const [appModule, databaseModule, userModule, taskModule] = await Promise.all([
     import("../src/app.js"),
@@ -193,6 +198,90 @@ test("task CRUD is authenticated, validated, sanitized and owner-scoped", async 
     .get(`/api/tasks/${taskId}`)
     .set("Authorization", `Bearer ${ownerToken}`)
     .expect(404);
+});
+
+test("task image uploads enforce type and size and save Cloudinary secure URLs", async () => {
+  const image = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lE8AAAAASUVORK5CYII=",
+    "base64"
+  );
+  const secureUrl =
+    "https://res.cloudinary.com/test-cloud/image/upload/v1/pulseworks/tasks/sample.png";
+  const originalUploadStream = cloudinary.uploader.upload_stream;
+  let uploadCount = 0;
+
+  cloudinary.uploader.upload_stream = (options, callback) => {
+    assert.equal(options.resource_type, "image");
+    return new Writable({
+      write(_chunk, _encoding, done) {
+        done();
+      },
+      final(done) {
+        uploadCount += 1;
+        assert.equal(cloudinary.config().secure, true);
+        callback(null, { secure_url: secureUrl });
+        done();
+      },
+    });
+  };
+
+  try {
+    const created = await request(app)
+      .post("/api/tasks")
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .field("title", "Task with image")
+      .attach("attachment", image, { filename: "sample.png", contentType: "image/png" })
+      .expect(201);
+
+    assert.equal(created.body.data.attachmentUrl, secureUrl);
+    assert.match(created.body.data.attachmentUrl, /^https:\/\//);
+
+    const storedTask = await Task.findById(created.body.data.id).exec();
+    assert.equal(storedTask.attachmentUrl, secureUrl);
+
+    const updated = await request(app)
+      .patch(`/api/tasks/${created.body.data.id}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .attach("attachment", image, { filename: "sample.png", contentType: "image/png" })
+      .expect(200);
+    assert.equal(updated.body.data.attachmentUrl, secureUrl);
+
+    const oversized = await request(app)
+      .post("/api/tasks")
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .field("title", "Oversized task image")
+      .attach("attachment", Buffer.alloc(5 * 1024 * 1024 + 1), {
+        filename: "large.png",
+        contentType: "image/png",
+      })
+      .expect(413);
+    assert.equal(oversized.body.error.code, "FILE_TOO_LARGE");
+
+    const nonImage = await request(app)
+      .post("/api/tasks")
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .field("title", "Non image attachment")
+      .attach("attachment", Buffer.from("not an image"), {
+        filename: "document.pdf",
+        contentType: "application/pdf",
+      })
+      .expect(400);
+    assert.equal(nonImage.body.error.code, "INVALID_FILE_TYPE");
+
+    const spoofedImage = await request(app)
+      .post("/api/tasks")
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .field("title", "Spoofed image attachment")
+      .attach("attachment", Buffer.from("not an image"), {
+        filename: "image.png",
+        contentType: "image/png",
+      })
+      .expect(400);
+    assert.equal(spoofedImage.body.error.code, "INVALID_FILE_TYPE");
+    assert.equal(uploadCount, 2);
+  } finally {
+    cloudinary.uploader.upload_stream = originalUploadStream;
+  }
 });
 
 test("malformed JSON, invalid IDs and missing routes return structured errors", async () => {

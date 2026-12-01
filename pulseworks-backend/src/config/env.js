@@ -13,6 +13,11 @@ const corsOriginSchema = z
     );
   }, "CORS origins must be exact HTTP or HTTPS origins");
 
+const optionalCloudinaryValue = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z.string().trim().min(1).optional()
+);
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
@@ -25,13 +30,30 @@ const envSchema = z.object({
     ),
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
   JWT_EXPIRES_IN: z.string().min(1).default("1d"),
+  CLOUDINARY_CLOUD_NAME: optionalCloudinaryValue,
+  CLOUDINARY_API_KEY: optionalCloudinaryValue,
+  CLOUDINARY_API_SECRET: optionalCloudinaryValue,
   CORS_ORIGINS: z
     .string()
     .default("http://localhost:5173")
     .transform((value) => value.split(",").map((origin) => origin.trim()).filter(Boolean))
     .pipe(z.array(corsOriginSchema).min(1))
     .transform((origins) => origins.map((origin) => new URL(origin).origin)),
-});
+}).refine(
+  (value) => {
+    const cloudinaryValues = [
+      value.CLOUDINARY_CLOUD_NAME,
+      value.CLOUDINARY_API_KEY,
+      value.CLOUDINARY_API_SECRET,
+    ];
+    return cloudinaryValues.every(Boolean) || cloudinaryValues.every((item) => !item);
+  },
+  {
+    message:
+      "CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET must be configured together",
+    path: ["CLOUDINARY_CLOUD_NAME"],
+  }
+);
 
 const result = envSchema.safeParse(process.env);
 

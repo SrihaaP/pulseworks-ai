@@ -2,9 +2,11 @@ import { Router } from "express";
 import { Task } from "../models/Task.js";
 import { authenticate } from "../middleware/authenticate.js";
 import { validateBody } from "../middleware/validate.js";
+import { taskImageUpload, validateTaskImage } from "../middleware/taskImageUpload.js";
 import { createTaskSchema, taskIdSchema, updateTaskSchema } from "../schemas/taskSchemas.js";
 import { AppError } from "../utils/AppError.js";
 import { normalizeTaskTitle } from "../utils/sanitizeText.js";
+import { uploadTaskImage } from "../services/cloudinary.js";
 
 const router = Router();
 router.use(authenticate);
@@ -36,16 +38,24 @@ router.get("/", async (req, res) => {
   return res.json({ data: tasks });
 });
 
-router.post("/", validateBody(createTaskSchema), async (req, res) => {
-  const taskData = res.locals.validatedBody;
-  const task = await Task.create({
-    ...taskData,
-    owner: req.userId,
-    normalizedTitle: normalizeTaskTitle(taskData.title),
-  });
+router.post(
+  "/",
+  taskImageUpload.single("attachment"),
+  validateTaskImage,
+  validateBody(createTaskSchema),
+  async (req, res) => {
+    const taskData = res.locals.validatedBody;
+    const attachmentUrl = req.file ? await uploadTaskImage(req.file.buffer) : "";
+    const task = await Task.create({
+      ...taskData,
+      owner: req.userId,
+      normalizedTitle: normalizeTaskTitle(taskData.title),
+      attachmentUrl,
+    });
 
-  return res.status(201).json({ data: task });
-});
+    return res.status(201).json({ data: task });
+  }
+);
 
 router.get("/:taskId", async (req, res) => {
   const taskId = parseTaskId(req.params.taskId);
@@ -58,25 +68,44 @@ router.get("/:taskId", async (req, res) => {
   return res.json({ data: task });
 });
 
-router.patch("/:taskId", validateBody(updateTaskSchema), async (req, res) => {
-  const taskId = parseTaskId(req.params.taskId);
-  const updates = res.locals.validatedBody;
-  const task = await Task.findOne({ _id: taskId, owner: req.userId }).exec();
-
-  if (!task) {
-    throw new AppError(404, "TASK_NOT_FOUND", "Task was not found");
+function validateTaskUpdate(req, res, next) {
+  if (req.file && Object.keys(req.body).length === 0) {
+    res.locals.validatedBody = {};
+    return next();
   }
 
-  task.set({
-    ...updates,
-    ...(updates.title
-      ? { normalizedTitle: normalizeTaskTitle(updates.title) }
-      : {}),
-  });
+  return validateBody(updateTaskSchema)(req, res, next);
+}
 
-  await task.save();
-  return res.json({ data: task });
-});
+router.patch(
+  "/:taskId",
+  taskImageUpload.single("attachment"),
+  validateTaskImage,
+  validateTaskUpdate,
+  async (req, res) => {
+    const taskId = parseTaskId(req.params.taskId);
+    const updates = res.locals.validatedBody;
+    const task = await Task.findOne({ _id: taskId, owner: req.userId }).exec();
+
+    if (!task) {
+      throw new AppError(404, "TASK_NOT_FOUND", "Task was not found");
+    }
+
+    if (req.file) {
+      updates.attachmentUrl = await uploadTaskImage(req.file.buffer);
+    }
+
+    task.set({
+      ...updates,
+      ...(updates.title
+        ? { normalizedTitle: normalizeTaskTitle(updates.title) }
+        : {}),
+    });
+
+    await task.save();
+    return res.json({ data: task });
+  }
+);
 
 router.delete("/:taskId", async (req, res) => {
   const taskId = parseTaskId(req.params.taskId);
