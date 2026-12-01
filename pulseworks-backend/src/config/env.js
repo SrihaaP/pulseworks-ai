@@ -1,0 +1,45 @@
+import "dotenv/config";
+import { z } from "zod";
+
+const corsOriginSchema = z
+  .url()
+  .refine((value) => {
+    const origin = new URL(value);
+    return (
+      ["http:", "https:"].includes(origin.protocol) &&
+      origin.pathname === "/" &&
+      !origin.search &&
+      !origin.hash
+    );
+  }, "CORS origins must be exact HTTP or HTTPS origins");
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  PORT: z.coerce.number().int().min(1).max(65535).default(5000),
+  MONGODB_URI: z
+    .string()
+    .min(1)
+    .refine(
+      (value) => value.startsWith("mongodb://") || value.startsWith("mongodb+srv://"),
+      "MONGODB_URI must be a MongoDB connection string"
+    ),
+  JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
+  JWT_EXPIRES_IN: z.string().min(1).default("1d"),
+  CORS_ORIGINS: z
+    .string()
+    .default("http://localhost:5173")
+    .transform((value) => value.split(",").map((origin) => origin.trim()).filter(Boolean))
+    .pipe(z.array(corsOriginSchema).min(1))
+    .transform((origins) => origins.map((origin) => new URL(origin).origin)),
+});
+
+const result = envSchema.safeParse(process.env);
+
+if (!result.success) {
+  const issues = result.error.issues
+    .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+    .join("; ");
+  throw new Error(`Invalid backend environment: ${issues}`);
+}
+
+export const env = Object.freeze(result.data);

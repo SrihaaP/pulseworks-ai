@@ -18,4 +18,10 @@ export default defineConfig([
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
   },
+  {
+    files: ['pulseworks-backend/**/*.js'],
+    languageOptions: {
+      globals: globals.node,
+    },
+  },
 ])

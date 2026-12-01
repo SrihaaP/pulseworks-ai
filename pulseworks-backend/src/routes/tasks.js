@@ -1,0 +1,92 @@
+import { Router } from "express";
+import { Task } from "../models/Task.js";
+import { authenticate } from "../middleware/authenticate.js";
+import { validateBody } from "../middleware/validate.js";
+import { createTaskSchema, taskIdSchema, updateTaskSchema } from "../schemas/taskSchemas.js";
+import { AppError } from "../utils/AppError.js";
+import { normalizeTaskTitle } from "../utils/sanitizeText.js";
+
+const router = Router();
+router.use(authenticate);
+
+function parseTaskId(value) {
+  const result = taskIdSchema.safeParse(value);
+
+  if (!result.success) {
+    throw new AppError(400, "INVALID_IDENTIFIER", "The supplied task ID is invalid");
+  }
+
+  return result.data;
+}
+
+router.get("/", async (req, res) => {
+  const filter = { owner: req.userId };
+
+  if (req.query.status !== undefined) {
+    const statusResult = createTaskSchema.shape.status.safeParse(req.query.status);
+
+    if (!statusResult.success) {
+      throw new AppError(400, "INVALID_FILTER", "Task status filter is invalid");
+    }
+
+    filter.status = statusResult.data;
+  }
+
+  const tasks = await Task.find(filter).sort({ createdAt: -1 }).exec();
+  return res.json({ data: tasks });
+});
+
+router.post("/", validateBody(createTaskSchema), async (req, res) => {
+  const taskData = res.locals.validatedBody;
+  const task = await Task.create({
+    ...taskData,
+    owner: req.userId,
+    normalizedTitle: normalizeTaskTitle(taskData.title),
+  });
+
+  return res.status(201).json({ data: task });
+});
+
+router.get("/:taskId", async (req, res) => {
+  const taskId = parseTaskId(req.params.taskId);
+  const task = await Task.findOne({ _id: taskId, owner: req.userId }).exec();
+
+  if (!task) {
+    throw new AppError(404, "TASK_NOT_FOUND", "Task was not found");
+  }
+
+  return res.json({ data: task });
+});
+
+router.patch("/:taskId", validateBody(updateTaskSchema), async (req, res) => {
+  const taskId = parseTaskId(req.params.taskId);
+  const updates = res.locals.validatedBody;
+  const task = await Task.findOne({ _id: taskId, owner: req.userId }).exec();
+
+  if (!task) {
+    throw new AppError(404, "TASK_NOT_FOUND", "Task was not found");
+  }
+
+  task.set({
+    ...updates,
+    ...(updates.title
+      ? { normalizedTitle: normalizeTaskTitle(updates.title) }
+      : {}),
+  });
+
+  await task.save();
+  return res.json({ data: task });
+});
+
+router.delete("/:taskId", async (req, res) => {
+  const taskId = parseTaskId(req.params.taskId);
+  const result = await Task.deleteOne({ _id: taskId, owner: req.userId }).exec();
+
+  if (result.deletedCount === 0) {
+    throw new AppError(404, "TASK_NOT_FOUND", "Task was not found");
+  }
+
+  return res.json({ data: { id: taskId, deleted: true } });
+});
+
+export default router;
