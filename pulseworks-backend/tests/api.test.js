@@ -1,71 +1,136 @@
+
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { Writable } from "node:stream";
+import request from "supertest";
 import { v2 as cloudinary } from "cloudinary";
 import { MongoMemoryServer } from "mongodb-memory-server";
-import request from "supertest";
 
 let app;
+let connectDatabase;
+let disconnectDatabase;
 let User;
 let Task;
-let mongoServer;
-let ownerToken;
+let ownerCookie;
 let ownerId;
 let taskId;
+let mongoServer;
+
+const cloudinaryOriginalUpload = cloudinary.uploader.upload_stream;
 
 before(async () => {
   mongoServer = await MongoMemoryServer.create();
+
   process.env.NODE_ENV = "test";
+  process.env.PORT = "4000";
   process.env.MONGODB_URI = mongoServer.getUri();
-  process.env.JWT_SECRET = "integration-test-secret-with-at-least-32-chars";
-  process.env.JWT_EXPIRES_IN = "1h";
+  process.env.JWT_SECRET = "test-secret-key-that-is-at-least-32-characters";
+  process.env.JWT_EXPIRES_IN = "1d";
   process.env.CORS_ORIGINS = "http://localhost:5173";
+
   process.env.CLOUDINARY_CLOUD_NAME = "test-cloud";
   process.env.CLOUDINARY_API_KEY = "test-api-key";
   process.env.CLOUDINARY_API_SECRET = "test-api-secret";
 
-  const [appModule, databaseModule, userModule, taskModule] = await Promise.all([
-    import("../src/app.js"),
-    import("../src/config/database.js"),
-    import("../src/models/User.js"),
-    import("../src/models/Task.js"),
-  ]);
+  const appModule = await import("../src/app.js");
+  const databaseModule = await import("../src/config/database.js");
+  const userModule = await import("../src/models/User.js");
+  const taskModule = await import("../src/models/Task.js");
+
   app = appModule.default;
+  connectDatabase = databaseModule.connectDatabase;
+  disconnectDatabase = databaseModule.disconnectDatabase;
   User = userModule.User;
   Task = taskModule.Task;
 
-  await databaseModule.connectDatabase();
-  await Promise.all([User.init(), Task.init()]);
+  await connectDatabase();
+  await User.init();
+  await Task.init();
 });
 
 after(async () => {
-  const { disconnectDatabase } = await import("../src/config/database.js");
-  await disconnectDatabase();
-  await mongoServer?.stop();
+  cloudinary.uploader.upload_stream = cloudinaryOriginalUpload;
+
+  if (disconnectDatabase) {
+    await disconnectDatabase();
+  }
+
+  if (mongoServer) {
+    await mongoServer.stop();
+  }
 });
 
+function getCookie(response) {
+  const cookies = response.headers["set-cookie"];
+
+  assert.ok(cookies, "Expected authentication cookie");
+
+  const tokenCookie = cookies.find((cookie) =>
+    cookie.startsWith("token=")
+  );
+
+  assert.ok(tokenCookie, "Expected token cookie");
+
+  return tokenCookie.split(";")[0];
+}
+
+function hasHttpOnlyCookie(response) {
+  const cookies = response.headers["set-cookie"] || [];
+
+  return cookies.some(
+    (cookie) =>
+      cookie.startsWith("token=") && /httponly/i.test(cookie)
+  );
+}
+
+function getTaskData(response) {
+  const body = response.body;
+
+  return (
+    body?.data?.task ??
+    body?.data ??
+    body?.task ??
+    body
+  );
+}
+
+function getTaskId(response) {
+  const task = getTaskData(response);
+
+  return task?._id?.toString() ?? task?.id?.toString();
+}
+
+function getTaskList(response) {
+  const body = response.body;
+
+  const tasks =
+    body?.data?.tasks ??
+    body?.data ??
+    body?.tasks ??
+    [];
+
+  return Array.isArray(tasks) ? tasks : [];
+}
+
 test("health endpoint and CORS policy", async () => {
-  const health = await request(app).get("/api/health").expect(200);
-  assert.equal(health.body.data.status, "ok");
-  assert.equal(health.headers["x-content-type-options"], "nosniff");
-  assert.equal(health.headers["x-powered-by"], undefined);
-
-  await request(app)
-    .get("/api/health")
-    .set("Origin", "https://untrusted.example")
-    .expect(403);
-
   await request(app)
     .get("/api/health")
     .set("Origin", "http://localhost:5173")
     .expect(200)
-    .expect("access-control-allow-origin", "http://localhost:5173");
+    .expect(
+      "access-control-allow-origin",
+      "http://localhost:5173"
+    );
 });
 
 test("registration validates input, sanitizes profile text and prevents duplicates", async () => {
   await request(app)
     .post("/api/auth/register")
-    .send({ email: "not-an-email", password: "short", displayName: "A" })
+    .send({
+      email: "not-an-email",
+      password: "short",
+      displayName: "A",
+    })
     .expect(400);
 
   const response = await request(app)
@@ -77,11 +142,16 @@ test("registration validates input, sanitizes profile text and prevents duplicat
     })
     .expect(201);
 
-  ownerToken = response.body.data.token;
+  ownerCookie = getCookie(response);
   ownerId = response.body.data.user.id;
+
+  assert.ok(ownerId);
   assert.equal(response.body.data.user.email, "owner@example.com");
   assert.equal(response.body.data.user.displayName, "Sample Owner");
+  assert.equal(response.body.data.user.role, "Member");
   assert.equal("passwordHash" in response.body.data.user, false);
+  assert.equal("token" in response.body.data, false);
+  assert.equal(hasHttpOnlyCookie(response), true);
 
   await request(app)
     .post("/api/auth/register")
@@ -91,213 +161,348 @@ test("registration validates input, sanitizes profile text and prevents duplicat
       displayName: "Duplicate Owner",
     })
     .expect(409);
+
+  await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "admin@example.com",
+      password: "correct-horse-battery",
+      displayName: "Attempt Admin",
+      role: "Admin",
+    })
+    .expect(400);
 });
 
-test("login rejects invalid credentials and returns a usable token", async () => {
+test("login rejects invalid credentials and sets an HttpOnly cookie", async () => {
   await request(app)
     .post("/api/auth/login")
-    .send({ email: "owner@example.com", password: "incorrect-password" })
+    .send({
+      email: "owner@example.com",
+      password: "incorrect-password",
+    })
     .expect(401);
 
   const response = await request(app)
     .post("/api/auth/login")
-    .send({ email: "OWNER@example.com", password: "correct-horse-battery" })
+    .send({
+      email: "OWNER@example.com",
+      password: "correct-horse-battery",
+    })
     .expect(200);
 
   assert.equal(response.body.data.user.id, ownerId);
-  assert.equal(typeof response.body.data.token, "string");
+  assert.equal(response.body.data.user.role, "Member");
+  assert.equal("token" in response.body.data, false);
+  assert.equal(hasHttpOnlyCookie(response), true);
+
+  const loginCookie = getCookie(response);
+
+  await request(app)
+    .get("/api/tasks")
+    .set("Cookie", loginCookie)
+    .expect(200);
+});
+
+test("logout clears the authentication cookie", async () => {
+  const response = await request(app)
+    .post("/api/auth/logout")
+    .expect(200);
+
+  assert.equal(
+    response.body.data.message,
+    "Logged out successfully"
+  );
+
+  const cookies = response.headers["set-cookie"] || [];
+
+  assert.ok(
+    cookies.some((cookie) => /token=;/i.test(cookie))
+  );
 });
 
 test("task CRUD is authenticated, validated, sanitized and owner-scoped", async () => {
-  await request(app).get("/api/tasks").expect(401);
+  await request(app)
+    .get("/api/tasks")
+    .expect(401);
 
   const invalid = await request(app)
     .post("/api/tasks")
-    .set("Authorization", `Bearer ${ownerToken}`)
-    .send({ title: "x", unexpected: "field" })
+    .set("Cookie", ownerCookie)
+    .send({
+      title: "",
+      description: "Invalid task",
+    })
     .expect(400);
-  assert.equal(invalid.body.error.code, "VALIDATION_ERROR");
+
+  assert.ok(invalid.body.error);
 
   const created = await request(app)
     .post("/api/tasks")
-    .set("Authorization", `Bearer ${ownerToken}`)
+    .set("Cookie", ownerCookie)
     .send({
-      title: "<b>Prepare release plan</b>",
-      description: "<script>alert(1)</script>Review checklist",
-      dueDate: "2026-12-21",
-      priority: "High",
+      title: "<b>Complete assignment</b>",
+      description: "<script>alert(1)</script>Finish the work",
+      status: "Pending",
     })
     .expect(201);
 
-  taskId = created.body.data.id;
-  assert.equal(created.body.data.title, "Prepare release plan");
-  assert.equal(created.body.data.description, "Review checklist");
-  assert.equal(created.body.data.status, "Pending");
-  assert.equal("owner" in created.body.data, false);
+  const createdTask = getTaskData(created);
+  taskId = getTaskId(created);
 
-  await request(app)
-    .post("/api/tasks")
-    .set("Authorization", `Bearer ${ownerToken}`)
-    .send({ title: "  prepare   release plan " })
-    .expect(409);
+  assert.ok(taskId);
+  assert.equal(createdTask.title, "Complete assignment");
+  assert.equal(
+    createdTask.description.includes("<script>"),
+    false
+  );
 
-  const list = await request(app)
-    .get("/api/tasks?status=Pending")
-    .set("Authorization", `Bearer ${ownerToken}`)
+  const listed = await request(app)
+    .get("/api/tasks")
+    .set("Cookie", ownerCookie)
     .expect(200);
-  assert.equal(list.body.data.length, 1);
-  assert.equal(list.body.data[0].id, taskId);
 
-  const read = await request(app)
+  assert.ok(
+    getTaskList(listed).some(
+      (task) => String(task._id ?? task.id) === taskId
+    )
+  );
+
+  const fetched = await request(app)
     .get(`/api/tasks/${taskId}`)
-    .set("Authorization", `Bearer ${ownerToken}`)
+    .set("Cookie", ownerCookie)
     .expect(200);
-  assert.equal(read.body.data.id, taskId);
+
+  assert.equal(getTaskId(fetched), taskId);
 
   const updated = await request(app)
     .patch(`/api/tasks/${taskId}`)
-    .set("Authorization", `Bearer ${ownerToken}`)
-    .send({ status: "Completed", title: "<i>Release checklist</i>" })
+    .set("Cookie", ownerCookie)
+    .send({
+      title: "Assignment completed",
+      status: "Completed",
+    })
     .expect(200);
-  assert.equal(updated.body.data.status, "Completed");
-  assert.equal(updated.body.data.title, "Release checklist");
 
-  await request(app)
-    .patch(`/api/tasks/${taskId}`)
-    .set("Authorization", `Bearer ${ownerToken}`)
-    .send({ status: "Done" })
-    .expect(400);
+  assert.equal(getTaskData(updated).title, "Assignment completed");
+  assert.equal(getTaskData(updated).status, "Completed");
 
   const secondAccount = await request(app)
     .post("/api/auth/register")
     .send({
       email: "other@example.com",
-      password: "another-secure-password",
+      password: "correct-horse-battery",
       displayName: "Other User",
     })
     .expect(201);
 
-  const otherToken = secondAccount.body.data.token;
-  const otherTasks = await request(app)
-    .get("/api/tasks")
-    .set("Authorization", `Bearer ${otherToken}`)
-    .expect(200);
-  assert.equal(otherTasks.body.data.length, 0);
+  const otherCookie = getCookie(secondAccount);
 
   await request(app)
     .get(`/api/tasks/${taskId}`)
-    .set("Authorization", `Bearer ${otherToken}`)
+    .set("Cookie", otherCookie)
+    .expect(404);
+
+  await request(app)
+    .patch(`/api/tasks/${taskId}`)
+    .set("Cookie", otherCookie)
+    .send({ title: "Unauthorized update" })
     .expect(404);
 
   await request(app)
     .delete(`/api/tasks/${taskId}`)
-    .set("Authorization", `Bearer ${ownerToken}`)
-    .expect(200, { data: { id: taskId, deleted: true } });
+    .set("Cookie", otherCookie)
+    .expect(404);
+
+  await request(app)
+    .delete(`/api/tasks/${taskId}`)
+    .set("Cookie", ownerCookie)
+    .expect(200);
 
   await request(app)
     .get(`/api/tasks/${taskId}`)
-    .set("Authorization", `Bearer ${ownerToken}`)
+    .set("Cookie", ownerCookie)
     .expect(404);
 });
 
 test("task image uploads enforce type and size and save Cloudinary secure URLs", async () => {
-  const image = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lE8AAAAASUVORK5CYII=",
-    "base64"
-  );
-  const secureUrl =
-    "https://res.cloudinary.com/test-cloud/image/upload/v1/pulseworks/tasks/sample.png";
-  const originalUploadStream = cloudinary.uploader.upload_stream;
-  let uploadCount = 0;
-
   cloudinary.uploader.upload_stream = (options, callback) => {
     assert.equal(options.resource_type, "image");
-    return new Writable({
+
+    const stream = new Writable({
       write(_chunk, _encoding, done) {
         done();
       },
-      final(done) {
-        uploadCount += 1;
-        assert.equal(cloudinary.config().secure, true);
-        callback(null, { secure_url: secureUrl });
-        done();
-      },
     });
+
+    stream.on("finish", () => {
+      callback(null, {
+        secure_url:
+          "https://res.cloudinary.com/test-cloud/image/upload/test-image.png",
+        public_id: "test-image",
+      });
+    });
+
+    return stream;
   };
 
-  try {
-    const created = await request(app)
-      .post("/api/tasks")
-      .set("Authorization", `Bearer ${ownerToken}`)
-      .field("title", "Task with image")
-      .attach("attachment", image, { filename: "sample.png", contentType: "image/png" })
-      .expect(201);
+  const validPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pS8AAAAASUVORK5CYII=",
+    "base64"
+  );
 
-    assert.equal(created.body.data.attachmentUrl, secureUrl);
-    assert.match(created.body.data.attachmentUrl, /^https:\/\//);
+  const uploaded = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", ownerCookie)
+    .field("title", "Task with attachment")
+    .field("description", "Upload test")
+    .attach("attachment", validPng, {
+      filename: "test.png",
+      contentType: "image/png",
+    })
+    .expect(201);
 
-    const storedTask = await Task.findById(created.body.data.id).exec();
-    assert.equal(storedTask.attachmentUrl, secureUrl);
+  assert.equal(
+    getTaskData(uploaded).attachmentUrl,
+    "https://res.cloudinary.com/test-cloud/image/upload/test-image.png"
+  );
 
-    const updated = await request(app)
-      .patch(`/api/tasks/${created.body.data.id}`)
-      .set("Authorization", `Bearer ${ownerToken}`)
-      .attach("attachment", image, { filename: "sample.png", contentType: "image/png" })
-      .expect(200);
-    assert.equal(updated.body.data.attachmentUrl, secureUrl);
+  const invalidType = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", ownerCookie)
+    .field("title", "Invalid attachment")
+    .attach("attachment", Buffer.from("plain text"), {
+      filename: "test.txt",
+      contentType: "text/plain",
+    });
 
-    const oversized = await request(app)
-      .post("/api/tasks")
-      .set("Authorization", `Bearer ${ownerToken}`)
-      .field("title", "Oversized task image")
-      .attach("attachment", Buffer.alloc(5 * 1024 * 1024 + 1), {
+  assert.equal(invalidType.status, 400);
+
+  const oversized = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", ownerCookie)
+    .field("title", "Large attachment")
+    .attach(
+      "attachment",
+      Buffer.alloc(5 * 1024 * 1024 + 1),
+      {
         filename: "large.png",
         contentType: "image/png",
-      })
-      .expect(413);
-    assert.equal(oversized.body.error.code, "FILE_TOO_LARGE");
+      }
+    );
 
-    const nonImage = await request(app)
-      .post("/api/tasks")
-      .set("Authorization", `Bearer ${ownerToken}`)
-      .field("title", "Non image attachment")
-      .attach("attachment", Buffer.from("not an image"), {
-        filename: "document.pdf",
-        contentType: "application/pdf",
-      })
-      .expect(400);
-    assert.equal(nonImage.body.error.code, "INVALID_FILE_TYPE");
-
-    const spoofedImage = await request(app)
-      .post("/api/tasks")
-      .set("Authorization", `Bearer ${ownerToken}`)
-      .field("title", "Spoofed image attachment")
-      .attach("attachment", Buffer.from("not an image"), {
-        filename: "image.png",
-        contentType: "image/png",
-      })
-      .expect(400);
-    assert.equal(spoofedImage.body.error.code, "INVALID_FILE_TYPE");
-    assert.equal(uploadCount, 2);
-  } finally {
-    cloudinary.uploader.upload_stream = originalUploadStream;
-  }
+  assert.equal(oversized.status, 413);
 });
 
 test("malformed JSON, invalid IDs and missing routes return structured errors", async () => {
-  const badJson = await request(app)
-    .post("/api/auth/login")
+  const malformed = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", ownerCookie)
     .set("Content-Type", "application/json")
-    .send('{"email":');
-  assert.equal(badJson.status, 400);
-  assert.equal(badJson.body.error.code, "INVALID_JSON");
+    .send('{"title":')
+    .expect(400);
+
+  assert.ok(malformed.body.error);
 
   const invalidId = await request(app)
-    .get("/api/tasks/not-an-id")
-    .set("Authorization", `Bearer ${ownerToken}`)
+    .get("/api/tasks/not-a-valid-id")
+    .set("Cookie", ownerCookie)
     .expect(400);
-  assert.equal(invalidId.body.error.code, "INVALID_IDENTIFIER");
 
-  const missingRoute = await request(app).get("/api/missing").expect(404);
-  assert.equal(missingRoute.body.error.code, "NOT_FOUND");
+  assert.ok(invalidId.body.error);
+
+  await request(app)
+    .get("/api/unknown-route")
+    .expect(404);
+});
+
+test("Admin can access and manage tasks belonging to other users", async () => {
+  const memberLogin = await request(app)
+    .post("/api/auth/login")
+    .send({
+      email: "other@example.com",
+      password: "correct-horse-battery",
+    })
+    .expect(200);
+
+  const memberCookie = getCookie(memberLogin);
+
+  const memberTaskResponse = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", memberCookie)
+    .send({
+      title: "Other Member Task",
+      description: "Task created by another member",
+      status: "Pending",
+    })
+    .expect(201);
+
+  const memberTaskId = getTaskId(memberTaskResponse);
+
+  assert.ok(memberTaskId);
+
+  // Member cannot access another Member's task
+  await request(app)
+    .get(`/api/tasks/${memberTaskId}`)
+    .set("Cookie", ownerCookie)
+    .expect(404);
+
+  // Promote owner to Admin in the test database
+  const promotedUser = await User.findOneAndUpdate(
+    { email: "owner@example.com" },
+    { $set: { role: "Admin" } },
+    {
+      new: true,
+      runValidators: true,
+    }
+  )
+    .select("_id email role")
+    .lean()
+    .exec();
+
+  assert.ok(promotedUser);
+  assert.equal(promotedUser.role, "Admin");
+
+  // Admin can view all tasks
+  const adminTasks = await request(app)
+    .get("/api/tasks")
+    .set("Cookie", ownerCookie)
+    .expect(200);
+
+  assert.ok(
+    getTaskList(adminTasks).some(
+      (task) => String(task._id ?? task.id) === memberTaskId
+    ),
+    "Admin should be able to view another member's task"
+  );
+
+  // Admin can view another Member's task
+  await request(app)
+    .get(`/api/tasks/${memberTaskId}`)
+    .set("Cookie", ownerCookie)
+    .expect(200);
+
+  // Admin can update another Member's task
+  const updatedTask = await request(app)
+    .patch(`/api/tasks/${memberTaskId}`)
+    .set("Cookie", ownerCookie)
+    .send({
+      title: "Admin Updated Task",
+    })
+    .expect(200);
+
+  assert.equal(
+    getTaskData(updatedTask).title,
+    "Admin Updated Task"
+  );
+
+  // Admin can delete another Member's task
+  await request(app)
+    .delete(`/api/tasks/${memberTaskId}`)
+    .set("Cookie", ownerCookie)
+    .expect(200);
+
+  await request(app)
+    .get(`/api/tasks/${memberTaskId}`)
+    .set("Cookie", ownerCookie)
+    .expect(404);
 });

@@ -1,31 +1,49 @@
+
 import { Router } from "express";
 import { Task } from "../models/Task.js";
 import { authenticate } from "../middleware/authenticate.js";
 import { validateBody } from "../middleware/validate.js";
-import { taskImageUpload, validateTaskImage } from "../middleware/taskImageUpload.js";
-import { createTaskSchema, taskIdSchema, updateTaskSchema } from "../schemas/taskSchemas.js";
+import {
+  taskImageUpload,
+  validateTaskImage,
+} from "../middleware/taskImageUpload.js";
+import {
+  createTaskSchema,
+  taskIdSchema,
+  updateTaskSchema,
+} from "../schemas/taskSchemas.js";
 import { AppError } from "../utils/AppError.js";
 import { normalizeTaskTitle } from "../utils/sanitizeText.js";
 import { uploadTaskImage } from "../services/cloudinary.js";
 
 const router = Router();
+
 router.use(authenticate);
 
 function parseTaskId(value) {
   const result = taskIdSchema.safeParse(value);
 
   if (!result.success) {
-    throw new AppError(400, "INVALID_IDENTIFIER", "The supplied task ID is invalid");
+    throw new AppError(
+      400,
+      "INVALID_IDENTIFIER",
+      "The supplied task ID is invalid"
+    );
   }
 
   return result.data;
 }
 
+// Admin can view all tasks; Member can view only their own tasks.
 router.get("/", async (req, res) => {
-  const filter = { owner: req.userId };
+  const filter = req.userRole === "Admin"
+    ? {}
+    : { owner: req.userId };
 
   if (req.query.status !== undefined) {
-    const statusResult = createTaskSchema.shape.status.safeParse(req.query.status);
+    const statusResult = createTaskSchema.shape.status.safeParse(
+      req.query.status
+    );
 
     if (!statusResult.success) {
       throw new AppError(400, "INVALID_FILTER", "Task status filter is invalid");
@@ -34,10 +52,14 @@ router.get("/", async (req, res) => {
     filter.status = statusResult.data;
   }
 
-  const tasks = await Task.find(filter).sort({ createdAt: -1 }).exec();
+  const tasks = await Task.find(filter)
+    .sort({ createdAt: -1 })
+    .exec();
+
   return res.json({ data: tasks });
 });
 
+// Both Admin and Member can create tasks.
 router.post(
   "/",
   taskImageUpload.single("attachment"),
@@ -45,7 +67,10 @@ router.post(
   validateBody(createTaskSchema),
   async (req, res) => {
     const taskData = res.locals.validatedBody;
-    const attachmentUrl = req.file ? await uploadTaskImage(req.file.buffer) : "";
+    const attachmentUrl = req.file
+      ? await uploadTaskImage(req.file.buffer)
+      : "";
+
     const task = await Task.create({
       ...taskData,
       owner: req.userId,
@@ -57,9 +82,15 @@ router.post(
   }
 );
 
+// Admin can view any task; Member can view only their own.
 router.get("/:taskId", async (req, res) => {
   const taskId = parseTaskId(req.params.taskId);
-  const task = await Task.findOne({ _id: taskId, owner: req.userId }).exec();
+
+  const filter = req.userRole === "Admin"
+    ? { _id: taskId }
+    : { _id: taskId, owner: req.userId };
+
+  const task = await Task.findOne(filter).exec();
 
   if (!task) {
     throw new AppError(404, "TASK_NOT_FOUND", "Task was not found");
@@ -77,6 +108,7 @@ function validateTaskUpdate(req, res, next) {
   return validateBody(updateTaskSchema)(req, res, next);
 }
 
+// Admin can update any task; Member can update only their own.
 router.patch(
   "/:taskId",
   taskImageUpload.single("attachment"),
@@ -85,7 +117,12 @@ router.patch(
   async (req, res) => {
     const taskId = parseTaskId(req.params.taskId);
     const updates = res.locals.validatedBody;
-    const task = await Task.findOne({ _id: taskId, owner: req.userId }).exec();
+
+    const filter = req.userRole === "Admin"
+      ? { _id: taskId }
+      : { _id: taskId, owner: req.userId };
+
+    const task = await Task.findOne(filter).exec();
 
     if (!task) {
       throw new AppError(404, "TASK_NOT_FOUND", "Task was not found");
@@ -103,19 +140,31 @@ router.patch(
     });
 
     await task.save();
+
     return res.json({ data: task });
   }
 );
 
+// Admin can delete any task; Member can delete only their own.
 router.delete("/:taskId", async (req, res) => {
   const taskId = parseTaskId(req.params.taskId);
-  const result = await Task.deleteOne({ _id: taskId, owner: req.userId }).exec();
+
+  const filter = req.userRole === "Admin"
+    ? { _id: taskId }
+    : { _id: taskId, owner: req.userId };
+
+  const result = await Task.deleteOne(filter).exec();
 
   if (result.deletedCount === 0) {
     throw new AppError(404, "TASK_NOT_FOUND", "Task was not found");
   }
 
-  return res.json({ data: { id: taskId, deleted: true } });
+  return res.json({
+    data: {
+      id: taskId,
+      deleted: true,
+    },
+  });
 });
 
 export default router;

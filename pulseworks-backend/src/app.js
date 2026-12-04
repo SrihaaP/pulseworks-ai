@@ -1,10 +1,14 @@
+
 import express from "express";
 import helmet from "helmet";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
+import cookieParser from "cookie-parser";
 import { env } from "./config/env.js";
 import authRoutes from "./routes/auth.js";
 import taskRoutes from "./routes/tasks.js";
+import projectRoutes from "./routes/projects.js";
+import teamRoutes from "./routes/team.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { notFound } from "./middleware/notFound.js";
 import { AppError } from "./utils/AppError.js";
@@ -13,8 +17,11 @@ const allowedOrigins = new Set(env.CORS_ORIGINS);
 
 const app = express();
 
+app.use(cookieParser());
+
 app.disable("x-powered-by");
 app.use(helmet());
+
 app.use(
   cors({
     origin(origin, callback) {
@@ -26,10 +33,12 @@ app.use(
         new AppError(403, "ORIGIN_NOT_ALLOWED", "Origin is not allowed by CORS")
       );
     },
+    credentials: true,
     methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Authorization", "Content-Type"],
   })
 );
+
 app.use(express.json({ limit: "10kb" }));
 
 app.get("/api/health", (_req, res) => {
@@ -51,7 +60,11 @@ app.use(
   }),
   authRoutes
 );
+
 app.use("/api/tasks", taskRoutes);
+app.use("/api/projects", projectRoutes);
+app.use("/api/team", teamRoutes);
+
 app.use(notFound);
 app.use(errorHandler);
 
