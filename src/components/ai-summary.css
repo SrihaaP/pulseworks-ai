@@ -1,0 +1,38 @@
+.ai-summary-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.ai-summary-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: ai-summary-spin 0.7s linear infinite;
+}
+
+@keyframes ai-summary-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ai-summary-result {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--card-bg, #f5f5f5);
+}
+
+.ai-summary-heading {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.ai-summary-error {
+  margin-top: 8px;
+  color: #dc2626;
+}

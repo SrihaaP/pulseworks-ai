@@ -1,3 +1,4 @@
+
 import "dotenv/config";
 import { z } from "zod";
 
@@ -21,6 +22,7 @@ const optionalCloudinaryValue = z.preprocess(
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
+
   MONGODB_URI: z
     .string()
     .min(1)
@@ -28,11 +30,17 @@ const envSchema = z.object({
       (value) => value.startsWith("mongodb://") || value.startsWith("mongodb+srv://"),
       "MONGODB_URI must be a MongoDB connection string"
     ),
+
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
   JWT_EXPIRES_IN: z.string().min(1).default("1d"),
+
   CLOUDINARY_CLOUD_NAME: optionalCloudinaryValue,
   CLOUDINARY_API_KEY: optionalCloudinaryValue,
   CLOUDINARY_API_SECRET: optionalCloudinaryValue,
+
+  OPENROUTER_API_KEY: optionalCloudinaryValue,
+  OPENROUTER_MODEL: z.string().trim().min(1).default("openrouter/free"),
+
   CORS_ORIGINS: z
     .string()
     .default("http://localhost:5173")
@@ -46,6 +54,7 @@ const envSchema = z.object({
       value.CLOUDINARY_API_KEY,
       value.CLOUDINARY_API_SECRET,
     ];
+
     return cloudinaryValues.every(Boolean) || cloudinaryValues.every((item) => !item);
   },
   {
@@ -61,6 +70,7 @@ if (!result.success) {
   const issues = result.error.issues
     .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
     .join("; ");
+
   throw new Error(`Invalid backend environment: ${issues}`);
 }
 

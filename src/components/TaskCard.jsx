@@ -6,10 +6,18 @@ import {
   MoreHorizontal,
   CheckCircle2,
   Trash2,
+  Sparkles,
+  LoaderCircle,
+  X,
 } from "lucide-react";
+import { summarizeTask } from "../services/aiApi";
+import "./ai-summary.css";
 
 function TaskCard({ task, onStatusChange, onDeleteTask }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [isSummarizing, setIsSummarizing] = useState(false);
+  const [summary, setSummary] = useState("");
+  const [summaryError, setSummaryError] = useState("");
 
   const priorityClass = task.priority.toLowerCase().replace(" ", "-");
   const statusClass = task.status.toLowerCase().replace(" ", "-");
@@ -32,6 +40,23 @@ function TaskCard({ task, onStatusChange, onDeleteTask }) {
     }
 
     setMenuOpen(false);
+  };
+
+  const handleSummarize = async () => {
+    setIsSummarizing(true);
+    setSummaryError("");
+    setSummary("");
+
+    try {
+      const result = await summarizeTask(task.id);
+      setSummary(result.summary);
+    } catch (error) {
+      setSummaryError(
+        error.message || "Unable to generate task summary."
+      );
+    } finally {
+      setIsSummarizing(false);
+    }
   };
 
   return (
@@ -97,6 +122,48 @@ function TaskCard({ task, onStatusChange, onDeleteTask }) {
       </div>
 
       <div className="task-card-divider" />
+
+      <button
+        type="button"
+        className="ai-summary-button"
+        onClick={handleSummarize}
+        disabled={isSummarizing}
+      >
+        {isSummarizing ? (
+          <LoaderCircle size={16} className="ai-summary-spinner" />
+        ) : (
+          <Sparkles size={16} />
+        )}
+        {isSummarizing ? "Generating summary..." : "AI Task Summary"}
+      </button>
+
+      {(summary || summaryError) && (
+        <div className="ai-summary-result">
+          <div className="ai-summary-heading">
+            <strong>
+              <Sparkles size={15} />
+              AI Summary
+            </strong>
+
+            <button
+              type="button"
+              aria-label="Close AI summary"
+              onClick={() => {
+                setSummary("");
+                setSummaryError("");
+              }}
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          {summary && <p>{summary}</p>}
+
+          {summaryError && (
+            <p className="ai-summary-error">{summaryError}</p>
+          )}
+        </div>
+      )}
 
       <div className="task-card-bottom">
         <span className="task-status-label">STATUS</span>

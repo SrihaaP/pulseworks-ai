@@ -1,4 +1,3 @@
-
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { Writable } from "node:stream";
@@ -31,6 +30,9 @@ before(async () => {
   process.env.CLOUDINARY_CLOUD_NAME = "test-cloud";
   process.env.CLOUDINARY_API_KEY = "test-api-key";
   process.env.CLOUDINARY_API_SECRET = "test-api-secret";
+
+  process.env.OPENROUTER_API_KEY = "test-openrouter-key";
+  process.env.OPENROUTER_MODEL = "openrouter/free";
 
   const appModule = await import("../src/app.js");
   const databaseModule = await import("../src/config/database.js");
@@ -415,6 +417,168 @@ test("malformed JSON, invalid IDs and missing routes return structured errors", 
     .expect(404);
 });
 
+test("AI summarizer authenticates users, enforces ownership, validates requests and rate limits provider calls", async (t) => {
+  const aiOwnerRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "ai-owner@example.com",
+      password: "correct-horse-battery",
+      displayName: "AI Owner",
+    })
+    .expect(201);
+
+  const aiOwnerCookie = getCookie(aiOwnerRegistration);
+
+  const outsiderRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "ai-outsider@example.com",
+      password: "correct-horse-battery",
+      displayName: "AI Outsider",
+    })
+    .expect(201);
+
+  const outsiderCookie = getCookie(outsiderRegistration);
+
+  const ownerTaskResponse = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", aiOwnerCookie)
+    .send({
+      title: "Prepare AI presentation",
+      description: "Create slides and review the project results",
+      priority: "High",
+      status: "In Progress",
+      dueDate: "2026-12-10",
+    })
+    .expect(201);
+
+  const aiOwnerTaskId = getTaskId(ownerTaskResponse);
+  assert.ok(aiOwnerTaskId);
+
+  const outsiderTaskResponse = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", outsiderCookie)
+    .send({
+      title: "Outsider private task",
+      description: "This task belongs to another user",
+    })
+    .expect(201);
+
+  const outsiderTaskId = getTaskId(outsiderTaskResponse);
+  assert.ok(outsiderTaskId);
+
+  let providerCalls = 0;
+  let lastProviderRequest;
+
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    providerCalls += 1;
+    lastProviderRequest = { url, options };
+
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: "This task is ready for testing.",
+            },
+          },
+        ],
+      }),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+  });
+
+  // Authentication is required.
+  await request(app)
+    .post("/api/ai/summarize")
+    .send({ taskId: aiOwnerTaskId })
+    .expect(401);
+
+  // Invalid task ID is rejected.
+  await request(app)
+    .post("/api/ai/summarize")
+    .set("Cookie", aiOwnerCookie)
+    .send({ taskId: "invalid-id" })
+    .expect(400);
+
+  // A Member cannot summarize another Member's task.
+  await request(app)
+    .post("/api/ai/summarize")
+    .set("Cookie", aiOwnerCookie)
+    .send({ taskId: outsiderTaskId })
+    .expect(404);
+
+  // The owner can summarize their own task.
+  for (let i = 0; i < 3; i += 1) {
+    const summaryResponse = await request(app)
+      .post("/api/ai/summarize")
+      .set("Cookie", aiOwnerCookie)
+      .send({ taskId: aiOwnerTaskId })
+      .expect(200);
+
+    assert.equal(
+      summaryResponse.body.data.summary,
+      "This task is ready for testing."
+    );
+
+    assert.equal(
+      JSON.stringify(summaryResponse.body).includes(
+        "test-openrouter-key"
+      ),
+      false
+    );
+  }
+
+  // Five requests per minute are allowed.
+  // The sixth request must be rate-limited.
+  const limitedResponse = await request(app)
+    .post("/api/ai/summarize")
+    .set("Cookie", aiOwnerCookie)
+    .send({ taskId: aiOwnerTaskId })
+    .expect(429);
+
+  assert.equal(
+    limitedResponse.body.error.code,
+    "AI_RATE_LIMIT_EXCEEDED"
+  );
+
+  // Only the three successful requests should reach OpenRouter.
+  assert.equal(providerCalls, 3);
+
+  assert.equal(
+    lastProviderRequest.url,
+    "https://openrouter.ai/api/v1/chat/completions"
+  );
+
+  assert.equal(
+    lastProviderRequest.options.headers.Authorization,
+    "Bearer test-openrouter-key"
+  );
+
+  const providerBody = JSON.parse(
+    lastProviderRequest.options.body
+  );
+
+  assert.equal(providerBody.model, "openrouter/free");
+
+  assert.ok(
+    providerBody.messages.some((message) =>
+      message.content.includes("Prepare AI presentation")
+    )
+  );
+
+  assert.ok(
+    providerBody.messages.some((message) =>
+      message.content.includes("Create slides")
+    )
+  );
+});
+
 test("Admin can access and manage tasks belonging to other users", async () => {
   const memberLogin = await request(app)
     .post("/api/auth/login")
@@ -440,13 +604,13 @@ test("Admin can access and manage tasks belonging to other users", async () => {
 
   assert.ok(memberTaskId);
 
-  // Member cannot access another Member's task
+  // Member cannot access another Member's task.
   await request(app)
     .get(`/api/tasks/${memberTaskId}`)
     .set("Cookie", ownerCookie)
     .expect(404);
 
-  // Promote owner to Admin in the test database
+  // Promote owner to Admin in the test database.
   const promotedUser = await User.findOneAndUpdate(
     { email: "owner@example.com" },
     { $set: { role: "Admin" } },
@@ -462,7 +626,7 @@ test("Admin can access and manage tasks belonging to other users", async () => {
   assert.ok(promotedUser);
   assert.equal(promotedUser.role, "Admin");
 
-  // Admin can view all tasks
+  // Admin can view all tasks.
   const adminTasks = await request(app)
     .get("/api/tasks")
     .set("Cookie", ownerCookie)
@@ -475,13 +639,13 @@ test("Admin can access and manage tasks belonging to other users", async () => {
     "Admin should be able to view another member's task"
   );
 
-  // Admin can view another Member's task
+  // Admin can view another Member's task.
   await request(app)
     .get(`/api/tasks/${memberTaskId}`)
     .set("Cookie", ownerCookie)
     .expect(200);
 
-  // Admin can update another Member's task
+  // Admin can update another Member's task.
   const updatedTask = await request(app)
     .patch(`/api/tasks/${memberTaskId}`)
     .set("Cookie", ownerCookie)
@@ -495,7 +659,7 @@ test("Admin can access and manage tasks belonging to other users", async () => {
     "Admin Updated Task"
   );
 
-  // Admin can delete another Member's task
+  // Admin can delete another Member's task.
   await request(app)
     .delete(`/api/tasks/${memberTaskId}`)
     .set("Cookie", ownerCookie)
@@ -505,4 +669,62 @@ test("Admin can access and manage tasks belonging to other users", async () => {
     .get(`/api/tasks/${memberTaskId}`)
     .set("Cookie", ownerCookie)
     .expect(404);
+});
+
+test("Admin can summarize a task owned by another Member", async (t) => {
+  const memberRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "ai-admin-member@example.com",
+      password: "correct-horse-battery",
+      displayName: "AI Admin Test Member",
+    })
+    .expect(201);
+
+  const memberCookie = getCookie(memberRegistration);
+
+  const memberTaskResponse = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", memberCookie)
+    .send({
+      title: "Admin summary test task",
+      description: "A task created by a Member",
+      priority: "Medium",
+      status: "Pending",
+    })
+    .expect(201);
+
+  const memberTaskId = getTaskId(memberTaskResponse);
+  assert.ok(memberTaskId);
+
+  t.mock.method(globalThis, "fetch", async () => {
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: "Admin successfully summarized this member task.",
+            },
+          },
+        ],
+      }),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }
+    );
+  });
+
+  const response = await request(app)
+    .post("/api/ai/summarize")
+    .set("Cookie", ownerCookie)
+    .send({ taskId: memberTaskId })
+    .expect(200);
+
+  assert.equal(
+    response.body.data.summary,
+    "Admin successfully summarized this member task."
+  );
 });

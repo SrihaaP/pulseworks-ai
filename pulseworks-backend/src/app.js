@@ -9,6 +9,7 @@ import authRoutes from "./routes/auth.js";
 import taskRoutes from "./routes/tasks.js";
 import projectRoutes from "./routes/projects.js";
 import teamRoutes from "./routes/team.js";
+import aiRoutes from "./routes/ai.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { notFound } from "./middleware/notFound.js";
 import { AppError } from "./utils/AppError.js";
@@ -64,6 +65,7 @@ app.use(
 app.use("/api/tasks", taskRoutes);
 app.use("/api/projects", projectRoutes);
 app.use("/api/team", teamRoutes);
+app.use("/api/ai", aiRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
