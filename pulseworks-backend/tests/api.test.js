@@ -10,10 +10,24 @@ let connectDatabase;
 let disconnectDatabase;
 let User;
 let Task;
+let Activity;
+let Notification;
+let Message;
+let TeamMember;
+let createWorkspaceMessage;
+let refreshSocketWorkspaceMemberships;
+let isAllowedSocketOrigin;
+let authenticateSocket;
 let ownerCookie;
 let ownerId;
 let taskId;
 let mongoServer;
+const activityEvents = [];
+const activityPersistenceChecks = [];
+const notificationEvents = [];
+const notificationPersistenceChecks = [];
+const messageEvents = [];
+const messagePersistenceChecks = [];
 
 const cloudinaryOriginalUpload = cloudinary.uploader.upload_stream;
 
@@ -38,16 +52,203 @@ before(async () => {
   const databaseModule = await import("../src/config/database.js");
   const userModule = await import("../src/models/User.js");
   const taskModule = await import("../src/models/Task.js");
+  const activityModule = await import("../src/models/Activity.js");
+  const notificationModule = await import("../src/models/Notification.js");
+  const messageModule = await import("../src/models/Message.js");
+  const teamMemberModule = await import("../src/models/TeamMember.js");
+  const workspaceMessagesModule = await import(
+    "../src/services/workspaceMessages.js"
+  );
+  const socketMembershipsModule = await import(
+    "../src/services/socketMemberships.js"
+  );
+  const socketServerModule = await import("../src/socket/socketServer.js");
 
   app = appModule.default;
   connectDatabase = databaseModule.connectDatabase;
   disconnectDatabase = databaseModule.disconnectDatabase;
   User = userModule.User;
   Task = taskModule.Task;
+  Activity = activityModule.Activity;
+  Notification = notificationModule.Notification;
+  Message = messageModule.Message;
+  TeamMember = teamMemberModule.TeamMember;
+  createWorkspaceMessage = workspaceMessagesModule.createWorkspaceMessage;
+  refreshSocketWorkspaceMemberships =
+    socketMembershipsModule.refreshSocketWorkspaceMemberships;
+  isAllowedSocketOrigin = socketServerModule.isAllowedSocketOrigin;
+  authenticateSocket = socketServerModule.authenticateSocket;
+
+  app.set("io", {
+    to(room) {
+      return {
+        emit(event, payload) {
+          if (event === "activity") {
+            activityEvents.push({ room, event, payload });
+            activityPersistenceChecks.push(
+              Activity.exists({ _id: payload.id }).exec()
+            );
+          }
+
+          if (event === "notification") {
+            notificationEvents.push({ room, event, payload });
+            notificationPersistenceChecks.push(
+              Notification.exists({ _id: payload.id }).exec()
+            );
+          }
+
+          if (event === "workspace:message") {
+            messageEvents.push({ room, event, payload });
+            messagePersistenceChecks.push(
+              Message.exists({ _id: payload.id }).exec()
+            );
+          }
+        },
+      };
+    },
+    fetchSockets: async () => [],
+  });
 
   await connectDatabase();
   await User.init();
   await Task.init();
+  await Activity.init();
+  await Notification.init();
+  await Message.init();
+  await TeamMember.init();
+});
+
+test("socket connections require a configured browser origin", () => {
+  assert.equal(isAllowedSocketOrigin("http://localhost:5173"), true);
+  assert.equal(isAllowedSocketOrigin("https://untrusted.example"), false);
+  assert.equal(isAllowedSocketOrigin(undefined), false);
+});
+
+test("socket authentication verifies origin, cookie JWT, and current user", async () => {
+  const registration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "socket-auth@example.com",
+      password: "correct-horse-battery",
+      displayName: "Socket Auth User",
+    })
+    .expect(201);
+  const userId = registration.body.data.user.id;
+  const cookie = getCookie(registration);
+  const socket = {
+    handshake: {
+      headers: {
+        origin: "http://localhost:5173",
+        cookie,
+      },
+    },
+    data: {},
+  };
+  let authError;
+
+  await authenticateSocket(socket, (error) => {
+    authError = error;
+  });
+
+  assert.equal(authError, undefined);
+  assert.equal(socket.data.user.id, userId);
+  assert.ok(socket.data.memberships.some(({ workspaceId }) => workspaceId === userId));
+
+  const unauthenticatedSocket = {
+    handshake: {
+      headers: { origin: "http://localhost:5173" },
+    },
+    data: {},
+  };
+  let unauthenticatedError;
+
+  await authenticateSocket(unauthenticatedSocket, (error) => {
+    unauthenticatedError = error;
+  });
+
+  assert.match(unauthenticatedError.message, /Authentication required/);
+
+  const disallowedOriginSocket = {
+    handshake: {
+      headers: {
+        origin: "https://untrusted.example",
+        cookie,
+      },
+    },
+    data: {},
+  };
+  let originError;
+
+  await authenticateSocket(disallowedOriginSocket, (error) => {
+    originError = error;
+  });
+
+  assert.match(originError.message, /Origin is not allowed/);
+});
+
+test("workspaces endpoint returns only server-authorized memberships", async () => {
+  const workspaceRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "workspaces-owner@example.com",
+      password: "correct-horse-battery",
+      displayName: "Shared Workspace",
+    })
+    .expect(201);
+  const workspaceId = workspaceRegistration.body.data.user.id;
+
+  const memberRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "workspaces-member@example.com",
+      password: "correct-horse-battery",
+      displayName: "Workspace Member",
+    })
+    .expect(201);
+  const memberId = memberRegistration.body.data.user.id;
+  const memberCookie = getCookie(memberRegistration);
+
+  await TeamMember.create({
+    owner: workspaceId,
+    name: "Workspace Member",
+    email: "workspaces-member@example.com",
+    role: "Member",
+  });
+
+  const response = await request(app)
+    .get("/api/workspaces")
+    .set("Cookie", memberCookie)
+    .expect(200);
+
+  const outsiderRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "workspaces-outsider@example.com",
+      password: "correct-horse-battery",
+      displayName: "Workspace Outsider",
+    })
+    .expect(201);
+  const outsiderCookie = getCookie(outsiderRegistration);
+  const outsiderId = outsiderRegistration.body.data.user.id;
+
+  assert.deepEqual(
+    response.body.data.map(({ id }) => id),
+    [memberId, workspaceId]
+  );
+  assert.equal(response.body.data[0].isPersonal, true);
+  assert.equal(response.body.data[1].name, "Shared Workspace");
+
+  await request(app).get("/api/workspaces").expect(401);
+
+  const outsiderWorkspaces = await request(app)
+    .get("/api/workspaces")
+    .set("Cookie", outsiderCookie)
+    .expect(200);
+
+  assert.deepEqual(
+    outsiderWorkspaces.body.data.map(({ id }) => id),
+    [outsiderId]
+  );
 });
 
 after(async () => {
@@ -580,6 +781,8 @@ test("AI summarizer authenticates users, enforces ownership, validates requests 
 });
 
 test("Admin can access and manage tasks belonging to other users", async () => {
+  activityEvents.length = 0;
+
   const memberLogin = await request(app)
     .post("/api/auth/login")
     .send({
@@ -603,6 +806,11 @@ test("Admin can access and manage tasks belonging to other users", async () => {
   const memberTaskId = getTaskId(memberTaskResponse);
 
   assert.ok(memberTaskId);
+  const memberTaskOwner = await Task.findById(memberTaskId)
+    .select("owner")
+    .lean()
+    .exec();
+  assert.ok(memberTaskOwner);
 
   // Member cannot access another Member's task.
   await request(app)
@@ -646,6 +854,8 @@ test("Admin can access and manage tasks belonging to other users", async () => {
     .expect(200);
 
   // Admin can update another Member's task.
+  activityEvents.length = 0;
+
   const updatedTask = await request(app)
     .patch(`/api/tasks/${memberTaskId}`)
     .set("Cookie", ownerCookie)
@@ -658,12 +868,21 @@ test("Admin can access and manage tasks belonging to other users", async () => {
     getTaskData(updatedTask).title,
     "Admin Updated Task"
   );
+  assert.equal(activityEvents.length, 1);
+  assert.equal(activityEvents[0].room, `workspace:${memberTaskOwner.owner}`);
+  assert.equal(activityEvents[0].payload.actor, ownerId);
+  assert.equal(activityEvents[0].payload.activityType, "task.updated");
 
   // Admin can delete another Member's task.
   await request(app)
     .delete(`/api/tasks/${memberTaskId}`)
     .set("Cookie", ownerCookie)
     .expect(200);
+
+  assert.equal(activityEvents.length, 2);
+  assert.equal(activityEvents[1].room, `workspace:${memberTaskOwner.owner}`);
+  assert.equal(activityEvents[1].payload.actor, ownerId);
+  assert.equal(activityEvents[1].payload.activityType, "task.deleted");
 
   await request(app)
     .get(`/api/tasks/${memberTaskId}`)
@@ -727,4 +946,578 @@ test("Admin can summarize a task owned by another Member", async (t) => {
     response.body.data.summary,
     "Admin successfully summarized this member task."
   );
+});
+
+test("activity feed is authenticated and limited to authorized workspaces", async () => {
+  const workspaceRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "activity-workspace@example.com",
+      password: "correct-horse-battery",
+      displayName: "Activity Workspace",
+    })
+    .expect(201);
+
+  const workspaceId = workspaceRegistration.body.data.user.id;
+  const workspaceCookie = getCookie(workspaceRegistration);
+
+  const memberRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "activity-member@example.com",
+      password: "correct-horse-battery",
+      displayName: "Activity Member",
+    })
+    .expect(201);
+
+  const memberCookie = getCookie(memberRegistration);
+
+  await TeamMember.create({
+    owner: workspaceId,
+    name: "Activity Member",
+    email: "activity-member@example.com",
+    role: "Member",
+  });
+
+  const outsiderRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "activity-outsider@example.com",
+      password: "correct-horse-battery",
+      displayName: "Activity Outsider",
+    })
+    .expect(201);
+
+  const outsiderCookie = getCookie(outsiderRegistration);
+  const outsiderId = outsiderRegistration.body.data.user.id;
+
+  await request(app)
+    .post("/api/tasks")
+    .set("Cookie", workspaceCookie)
+    .send({
+      title: "Attempted workspace override",
+      workspaceId: outsiderId,
+    })
+    .expect(400);
+
+  const created = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", workspaceCookie)
+    .send({
+      title: "Workspace activity task",
+      description: "Creates a workspace activity",
+    })
+    .expect(201);
+
+  const createdTaskId = getTaskId(created);
+
+  await request(app)
+    .get("/api/activities")
+    .expect(401);
+
+  const ownerActivities = await request(app)
+    .get("/api/activities?limit=10")
+    .set("Cookie", workspaceCookie)
+    .expect(200);
+
+  const memberActivities = await request(app)
+    .get("/api/activities")
+    .set("Cookie", memberCookie)
+    .expect(200);
+
+  const outsiderActivities = await request(app)
+    .get("/api/activities")
+    .set("Cookie", outsiderCookie)
+    .expect(200);
+
+  for (const response of [ownerActivities, memberActivities]) {
+    const activity = response.body.data.find(
+      (item) => item.relatedTaskId === createdTaskId
+    );
+
+    assert.ok(activity);
+    assert.equal(activity.actor, workspaceId);
+    assert.equal(activity.actorName, "Activity Workspace");
+    assert.equal(activity.workspaceId, workspaceId);
+    assert.equal(activity.activityType, "task.created");
+    assert.match(activity.description, /Workspace activity task/);
+    assert.ok(activity.createdAt);
+    assert.ok(activity.updatedAt);
+  }
+
+  assert.equal(outsiderActivities.body.data.length, 0);
+
+  await request(app)
+    .get(`/api/activities?workspaceId=${workspaceId}`)
+    .set("Cookie", outsiderCookie)
+    .expect(400);
+
+  await request(app)
+    .get("/api/activities?limit=invalid")
+    .set("Cookie", workspaceCookie)
+    .expect(400);
+});
+
+test("successful task create, update and delete persist and emit workspace activities", async () => {
+  activityEvents.length = 0;
+  activityPersistenceChecks.length = 0;
+
+  const registration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "task-activity-owner@example.com",
+      password: "correct-horse-battery",
+      displayName: "Task Activity Owner",
+    })
+    .expect(201);
+
+  const actorId = registration.body.data.user.id;
+  const cookie = getCookie(registration);
+
+  const created = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", cookie)
+    .send({ title: "Activity lifecycle task" })
+    .expect(201);
+
+  const createdTaskId = getTaskId(created);
+
+  await request(app)
+    .patch(`/api/tasks/${createdTaskId}`)
+    .set("Cookie", cookie)
+    .send({ status: "In Progress" })
+    .expect(200);
+
+  await request(app)
+    .delete(`/api/tasks/${createdTaskId}`)
+    .set("Cookie", cookie)
+    .expect(200);
+
+  assert.deepEqual(
+    activityEvents.map((item) => item.payload.activityType),
+    ["task.created", "task.updated", "task.deleted"]
+  );
+  assert.ok(
+    activityEvents.every(
+      ({ room, event, payload }) =>
+        room === `workspace:${actorId}` &&
+        event === "activity" &&
+        payload.actor === actorId &&
+        payload.workspaceId === actorId &&
+        payload.relatedTaskId === createdTaskId
+    )
+  );
+  assert.ok(
+    activityEvents.every(
+      ({ payload }) => payload.actorName === "Task Activity Owner"
+    )
+  );
+
+  const persistenceResults = await Promise.all(activityPersistenceChecks);
+  assert.ok(persistenceResults.every(Boolean));
+
+  const savedActivities = await Activity.find({
+    _id: { $in: activityEvents.map((item) => item.payload.id) },
+  }).exec();
+
+  assert.equal(savedActivities.length, 3);
+  assert.ok(
+    savedActivities.every(
+      (activity) =>
+        activity.actor.toString() === actorId &&
+        activity.workspaceId.toString() === actorId &&
+        activity.relatedTaskId.toString() === createdTaskId
+    )
+  );
+});
+
+test("notifications are workspace-scoped, persisted before emission, and support read status", async () => {
+  notificationEvents.length = 0;
+  notificationPersistenceChecks.length = 0;
+
+  const workspaceRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "notification-workspace@example.com",
+      password: "correct-horse-battery",
+      displayName: "Notification Workspace",
+    })
+    .expect(201);
+
+  const workspaceId = workspaceRegistration.body.data.user.id;
+  const workspaceCookie = getCookie(workspaceRegistration);
+
+  const recipientRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "notification-recipient@example.com",
+      password: "correct-horse-battery",
+      displayName: "Notification Recipient",
+    })
+    .expect(201);
+
+  const recipientId = recipientRegistration.body.data.user.id;
+  const recipientCookie = getCookie(recipientRegistration);
+
+  await TeamMember.create({
+    owner: workspaceId,
+    name: "Notification Recipient",
+    email: "notification-recipient@example.com",
+    role: "Member",
+  });
+
+  const outsiderRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "notification-outsider@example.com",
+      password: "correct-horse-battery",
+      displayName: "Notification Outsider",
+    })
+    .expect(201);
+
+  const outsiderId = outsiderRegistration.body.data.user.id;
+  const outsiderCookie = getCookie(outsiderRegistration);
+
+  const created = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", workspaceCookie)
+    .send({ title: "Notify workspace members" })
+    .expect(201);
+
+  const taskId = getTaskId(created);
+
+  assert.equal(notificationEvents.length, 2);
+  assert.deepEqual(
+    new Set(notificationEvents.map((item) => item.room)),
+    new Set([`user:${workspaceId}`, `user:${recipientId}`])
+  );
+  assert.ok(
+    notificationEvents.every(
+      ({ event, payload }) =>
+        event === "notification" &&
+        payload.workspaceId === workspaceId &&
+        payload.actor === workspaceId &&
+        payload.type === "task.created" &&
+        payload.message.includes("Notify workspace members") &&
+        payload.isRead === false
+    )
+  );
+  assert.ok(
+    (await Promise.all(notificationPersistenceChecks)).every(Boolean)
+  );
+
+  await request(app)
+    .get("/api/notifications")
+    .expect(401);
+
+  const ownerNotifications = await request(app)
+    .get("/api/notifications")
+    .set("Cookie", workspaceCookie)
+    .expect(200);
+  const recipientNotifications = await request(app)
+    .get("/api/notifications")
+    .set("Cookie", recipientCookie)
+    .expect(200);
+  const outsiderNotifications = await request(app)
+    .get("/api/notifications")
+    .set("Cookie", outsiderCookie)
+    .expect(200);
+
+  const ownerNotification = ownerNotifications.body.data.notifications[0];
+  const recipientNotification =
+    recipientNotifications.body.data.notifications[0];
+
+  assert.equal(ownerNotification.recipient, workspaceId);
+  assert.equal(ownerNotification.workspaceId, workspaceId);
+  assert.equal(ownerNotification.relatedActivityId, notificationEvents[0].payload.relatedActivityId);
+  assert.equal(ownerNotifications.body.data.unreadCount, 1);
+  assert.equal(recipientNotification.recipient, recipientId);
+  assert.equal(recipientNotifications.body.data.unreadCount, 1);
+  assert.equal(outsiderNotifications.body.data.notifications.length, 0);
+  assert.equal(outsiderNotifications.body.data.unreadCount, 0);
+
+  await request(app)
+    .patch(`/api/notifications/${ownerNotification.id}/read`)
+    .set("Cookie", outsiderCookie)
+    .send({ recipient: outsiderId })
+    .expect(404);
+
+  const readNotification = await request(app)
+    .patch(`/api/notifications/${ownerNotification.id}/read`)
+    .set("Cookie", workspaceCookie)
+    .send({ recipient: outsiderId })
+    .expect(200);
+
+  assert.equal(readNotification.body.data.isRead, true);
+  assert.equal(readNotification.body.data.recipient, workspaceId);
+
+  const ownerAfterRead = await request(app)
+    .get("/api/notifications")
+    .set("Cookie", workspaceCookie)
+    .expect(200);
+
+  assert.equal(ownerAfterRead.body.data.unreadCount, 0);
+
+  const readAll = await request(app)
+    .patch("/api/notifications/read-all")
+    .set("Cookie", recipientCookie)
+    .expect(200);
+
+  assert.equal(readAll.body.data.unreadCount, 0);
+  assert.equal(readAll.body.data.modifiedCount, 1);
+
+  const recipientAfterReadAll = await request(app)
+    .get("/api/notifications")
+    .set("Cookie", recipientCookie)
+    .expect(200);
+
+  assert.equal(recipientAfterReadAll.body.data.notifications[0].isRead, true);
+  assert.equal(recipientAfterReadAll.body.data.unreadCount, 0);
+  assert.ok(taskId);
+});
+
+test("workspace chat enforces membership, validates sender input, and paginates saved messages", async () => {
+  messageEvents.length = 0;
+  messagePersistenceChecks.length = 0;
+
+  const workspaceRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "chat-workspace@example.com",
+      password: "correct-horse-battery",
+      displayName: "Chat Workspace",
+    })
+    .expect(201);
+
+  const workspaceId = workspaceRegistration.body.data.user.id;
+  const workspaceCookie = getCookie(workspaceRegistration);
+  const workspaceSocketData = {
+    user: {
+      id: workspaceId,
+      displayName: "Chat Workspace",
+    },
+    memberships: [{ workspaceId, role: "Member" }],
+  };
+
+  const memberRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "chat-member@example.com",
+      password: "correct-horse-battery",
+      displayName: "Chat Member",
+    })
+    .expect(201);
+
+  const memberId = memberRegistration.body.data.user.id;
+  const memberCookie = getCookie(memberRegistration);
+
+  await TeamMember.create({
+    owner: workspaceId,
+    name: "Chat Member",
+    email: "chat-member@example.com",
+    role: "Member",
+  });
+
+  const memberSocketData = {
+    user: {
+      id: memberId,
+      displayName: "Chat Member",
+    },
+    memberships: [{ workspaceId, role: "Member" }],
+  };
+
+  const outsiderRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "chat-outsider@example.com",
+      password: "correct-horse-battery",
+      displayName: "Chat Outsider",
+    })
+    .expect(201);
+
+  const outsiderId = outsiderRegistration.body.data.user.id;
+  const outsiderCookie = getCookie(outsiderRegistration);
+  const io = app.get("io");
+
+  await assert.rejects(
+    createWorkspaceMessage(io, workspaceSocketData, {
+      workspaceId,
+      text: "   ",
+    }),
+    (error) => error.statusCode === 400
+  );
+  await assert.rejects(
+    createWorkspaceMessage(io, workspaceSocketData, {
+      workspaceId,
+      text: "x".repeat(1001),
+    }),
+    (error) => error.statusCode === 400
+  );
+  await assert.rejects(
+    createWorkspaceMessage(io, workspaceSocketData, {
+      workspaceId,
+      text: "Message with spoofed sender",
+      senderId: outsiderId,
+    }),
+    (error) => error.statusCode === 400
+  );
+  await assert.rejects(
+    createWorkspaceMessage(
+      io,
+      {
+        user: { id: outsiderId, displayName: "Chat Outsider" },
+        memberships: [{ workspaceId: outsiderId, role: "Member" }],
+      },
+      { workspaceId, text: "Unauthorized message" }
+    ),
+    (error) => error.statusCode === 403
+  );
+
+  assert.equal(await Message.countDocuments().exec(), 0);
+  assert.equal(messageEvents.length, 0);
+
+  const firstMessage = await createWorkspaceMessage(
+    io,
+    workspaceSocketData,
+    { workspaceId, text: "First workspace message" }
+  );
+  const secondMessage = await createWorkspaceMessage(
+    io,
+    workspaceSocketData,
+    { workspaceId, text: "Second workspace message" }
+  );
+  const thirdMessage = await createWorkspaceMessage(
+    io,
+    memberSocketData,
+    { workspaceId, text: "Third workspace message" }
+  );
+
+  assert.equal(firstMessage.senderId, workspaceId);
+  assert.equal(firstMessage.senderName, "Chat Workspace");
+  assert.equal(thirdMessage.senderId, memberId);
+  assert.equal(thirdMessage.senderName, "Chat Member");
+  assert.ok(
+    (await Promise.all(messagePersistenceChecks)).every(Boolean)
+  );
+  assert.ok(
+    messageEvents.every(
+      ({ room, event, payload }) =>
+        room === `workspace:${workspaceId}` &&
+        event === "workspace:message" &&
+        payload.workspaceId === workspaceId
+    )
+  );
+
+  await request(app)
+    .get(`/api/messages?workspaceId=${workspaceId}`)
+    .expect(401);
+
+  const latestPage = await request(app)
+    .get(`/api/messages?workspaceId=${workspaceId}&limit=2`)
+    .set("Cookie", workspaceCookie)
+    .expect(200);
+
+  assert.deepEqual(
+    latestPage.body.data.messages.map((message) => message.id),
+    [secondMessage.id, thirdMessage.id]
+  );
+  assert.equal(latestPage.body.data.hasMore, true);
+  assert.equal(latestPage.body.data.messages[1].senderName, "Chat Member");
+
+  const earlierPage = await request(app)
+    .get(
+      `/api/messages?workspaceId=${workspaceId}&limit=2&before=${latestPage.body.data.nextCursor}`
+    )
+    .set("Cookie", workspaceCookie)
+    .expect(200);
+
+  assert.deepEqual(
+    earlierPage.body.data.messages.map((message) => message.id),
+    [firstMessage.id]
+  );
+  assert.equal(earlierPage.body.data.hasMore, false);
+
+  const memberHistory = await request(app)
+    .get(`/api/messages?workspaceId=${workspaceId}`)
+    .set("Cookie", memberCookie)
+    .expect(200);
+
+  assert.equal(memberHistory.body.data.messages.length, 3);
+
+  await request(app)
+    .get(`/api/messages?workspaceId=${workspaceId}`)
+    .set("Cookie", outsiderCookie)
+    .expect(403);
+
+  await request(app)
+    .get(`/api/messages?workspaceId=${workspaceId}&senderId=${outsiderId}`)
+    .set("Cookie", workspaceCookie)
+    .expect(400);
+
+  assert.equal(await Message.countDocuments().exec(), 3);
+
+  await TeamMember.deleteOne({
+    owner: workspaceId,
+    email: "chat-member@example.com",
+  }).exec();
+
+  await assert.rejects(
+    createWorkspaceMessage(io, memberSocketData, {
+      workspaceId,
+      text: "Message after membership was revoked",
+    }),
+    (error) => error.statusCode === 403
+  );
+  assert.equal(await Message.countDocuments().exec(), 3);
+});
+
+test("team membership changes refresh connected socket workspace rooms", async () => {
+  const workspaceRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "socket-refresh-owner@example.com",
+      password: "correct-horse-battery",
+      displayName: "Socket Refresh Owner",
+    })
+    .expect(201);
+  const workspaceId = workspaceRegistration.body.data.user.id;
+
+  const memberRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "socket-refresh-member@example.com",
+      password: "correct-horse-battery",
+      displayName: "Socket Refresh Member",
+    })
+    .expect(201);
+  const memberId = memberRegistration.body.data.user.id;
+
+  const socket = {
+    data: { user: { id: memberId } },
+    rooms: new Set([`socket:${memberId}`, `user:${memberId}`]),
+    async join(room) {
+      this.rooms.add(room);
+    },
+    async leave(room) {
+      this.rooms.delete(room);
+    },
+    async disconnect() {},
+  };
+  const io = { fetchSockets: async () => [socket] };
+
+  await TeamMember.create({
+    owner: workspaceId,
+    name: "Socket Refresh Member",
+    email: "socket-refresh-member@example.com",
+    role: "Member",
+  });
+  await refreshSocketWorkspaceMemberships(io);
+  assert.ok(socket.rooms.has(`workspace:${workspaceId}`));
+
+  await TeamMember.deleteOne({
+    owner: workspaceId,
+    email: "socket-refresh-member@example.com",
+  }).exec();
+  await refreshSocketWorkspaceMemberships(io);
+  assert.ok(!socket.rooms.has(`workspace:${workspaceId}`));
 });

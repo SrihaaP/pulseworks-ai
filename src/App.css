@@ -119,6 +119,47 @@
   text-align: left;
 }
 
+.workspace-switcher-container {
+  position: relative;
+}
+
+.workspace-switcher-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  display: grid;
+  gap: 3px;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  background: #22213b;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
+}
+
+.workspace-switcher-menu button {
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 7px;
+  color: #d2d0e2;
+  background: transparent;
+  text-align: left;
+  font-size: 11px;
+}
+
+.workspace-switcher-menu button:hover,
+.workspace-switcher-menu button.active {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.workspace-switcher-error {
+  margin: 8px 3px 0;
+  color: #ffb8b8;
+  font-size: 10px;
+}
+
 .workspace-avatar {
   width: 36px;
   height: 36px;
@@ -393,15 +434,20 @@
   position: relative;
 }
 
-.notification-dot {
-  width: 7px;
-  height: 7px;
+.notification-count {
+  min-width: 17px;
+  height: 17px;
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: -3px;
+  right: -4px;
+  display: grid;
+  place-items: center;
   border: 1px solid #fff;
-  border-radius: 50%;
+  border-radius: 10px;
   background: #ed6b77;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
 }
 
 .profile-divider {
@@ -1723,6 +1769,12 @@ body {
   padding: 12px;
 }
 
+.notification-dropdown {
+  width: 320px;
+  max-height: min(460px, calc(100vh - 100px));
+  overflow-y: auto;
+}
+
 .dropdown-heading,
 .profile-dropdown-header {
   display: flex;
@@ -1732,11 +1784,44 @@ body {
   color: #1e293b;
 }
 
+.notification-mark-all,
+.notification-mark-read {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  color: #6366f1;
+  background: transparent;
+  cursor: pointer;
+}
+
+.notification-mark-all:hover,
+.notification-mark-read:hover {
+  background: #f1f0ff;
+}
+
+.notification-mark-all:disabled,
+.notification-mark-read:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .notification-item {
   display: flex;
+  align-items: flex-start;
   gap: 10px;
   padding: 13px 8px;
   border-top: 1px solid #f1f5f9;
+}
+
+.notification-item.is-unread {
+  background: #fafaff;
+}
+
+.notification-item.is-read .notification-indicator {
+  background: #cbd5e1;
 }
 
 .notification-indicator {
@@ -1746,6 +1831,11 @@ body {
   margin-top: 5px;
   border-radius: 50%;
   background: #6366f1;
+}
+
+.notification-copy {
+  min-width: 0;
+  flex: 1;
 }
 
 .notification-item strong,
@@ -1765,6 +1855,39 @@ body {
 .notification-item small {
   color: #94a3b8;
   font-size: 10px;
+}
+
+.notification-item p {
+  overflow-wrap: anywhere;
+}
+
+.notification-state {
+  margin: 0;
+  padding: 16px 8px;
+  color: #64748b;
+  font-size: 12px;
+  text-align: center;
+}
+
+.notification-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 8px;
+  color: #a64b58;
+  font-size: 11px;
+}
+
+.notification-error button {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 4px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
 }
 
 .profile-dropdown-header {
@@ -1968,6 +2091,269 @@ body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
+}
+
+.activity-feed > .tasks-section-heading > svg {
+  flex: 0 0 auto;
+  color: var(--primary);
+}
+
+.activity-feed-state {
+  padding: 18px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.activity-feed-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid #e8c8cc;
+  border-radius: 9px;
+  color: #a64b58;
+  background: #fff7f8;
+  font-size: 12px;
+}
+
+.activity-feed-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.activity-feed-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.activity-feed-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+
+.activity-feed-item:first-child {
+  border-top: 0;
+}
+
+.activity-feed-marker {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 4px rgba(117, 98, 210, 0.1);
+}
+
+.activity-feed-content {
+  min-width: 0;
+}
+
+.activity-feed-content p {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.activity-feed-content strong {
+  font-weight: 700;
+}
+
+.activity-feed-content time {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.workspace-chat > .tasks-section-heading > svg {
+  flex: 0 0 auto;
+  color: var(--primary);
+}
+
+.workspace-chat-history {
+  max-height: 390px;
+  overflow-y: auto;
+  padding: 3px 0;
+}
+
+.workspace-chat-load-older {
+  display: block;
+  margin: 0 auto 12px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--primary);
+  background: #f5f3ff;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.workspace-chat-load-older:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.workspace-chat-state {
+  margin: 0;
+  padding: 30px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.workspace-chat-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid #e8c8cc;
+  border-radius: 8px;
+  color: #a64b58;
+  background: #fff7f8;
+  font-size: 12px;
+}
+
+.workspace-chat-error button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.workspace-chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspace-chat-message {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.workspace-chat-message.is-own-message {
+  justify-content: flex-end;
+}
+
+.workspace-chat-bubble {
+  max-width: min(80%, 560px);
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 12px 12px 12px 4px;
+  background: #f8f8fb;
+}
+
+.is-own-message .workspace-chat-bubble {
+  border-color: #e4dfff;
+  border-radius: 12px 12px 4px 12px;
+  background: #f4f1ff;
+}
+
+.workspace-chat-message-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.workspace-chat-message-meta strong {
+  color: var(--text);
+  font-size: 11px;
+}
+
+.workspace-chat-message-meta time {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.workspace-chat-bubble p {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.workspace-chat-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  margin-top: 15px;
+  padding-top: 15px;
+  border-top: 1px solid var(--border);
+}
+
+.workspace-chat-form textarea {
+  width: 100%;
+  min-height: 48px;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  outline: none;
+  color: var(--text);
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+
+.workspace-chat-form textarea:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(117, 98, 210, 0.1);
+}
+
+.workspace-chat-form > .primary-button {
+  align-self: stretch;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.workspace-chat-form > .primary-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.visually-hidden {
+  width: 1px;
+  height: 1px;
+  position: absolute;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
 }
 
 .page-heading {

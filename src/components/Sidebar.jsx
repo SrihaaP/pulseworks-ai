@@ -11,6 +11,7 @@ import {
   ChevronDown,
   CloudDownload,
 } from "lucide-react";
+import { useState } from "react";
 
 const navigation = [
   { label: "Overview", icon: LayoutDashboard },
@@ -21,7 +22,22 @@ const navigation = [
   { label: "External API", icon: CloudDownload },
 ];
 
-function Sidebar({ activePage, onNavigate, isOpen, onClose, taskCount }) {
+function Sidebar({
+  activePage,
+  onNavigate,
+  isOpen,
+  onClose,
+  taskCount,
+  workspaces = [],
+  currentWorkspaceId,
+  onWorkspaceChange,
+  workspaceError = "",
+}) {
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const currentWorkspace = workspaces.find(
+    (workspace) => workspace.id === currentWorkspaceId
+  );
+
   const handleNavigation = (page) => {
     onNavigate(page);
     onClose?.();
@@ -57,16 +73,60 @@ function Sidebar({ activePage, onNavigate, isOpen, onClose, taskCount }) {
           </button>
         </div>
 
-        <button className="workspace-switcher">
-          <span className="workspace-avatar">P</span>
+        <div className="workspace-switcher-container">
+          <button
+            type="button"
+            className="workspace-switcher"
+            aria-expanded={workspaces.length > 1 && workspaceMenuOpen}
+            aria-haspopup={workspaces.length > 1 ? "menu" : undefined}
+            onClick={() => {
+              if (workspaces.length > 1) {
+                setWorkspaceMenuOpen((isOpen) => !isOpen);
+              }
+            }}
+          >
+            <span className="workspace-avatar">
+              {(currentWorkspace?.name || "P").slice(0, 1).toUpperCase()}
+            </span>
 
-          <span className="workspace-switcher-copy">
-            <small>WORKSPACE</small>
-            <strong>PulseWorks HQ</strong>
-          </span>
+            <span className="workspace-switcher-copy">
+              <small>WORKSPACE</small>
+              <strong>
+                {currentWorkspace?.name || "PulseWorks HQ"}
+              </strong>
+            </span>
 
-          <ChevronDown size={16} />
-        </button>
+            <ChevronDown size={16} />
+          </button>
+
+          {workspaceMenuOpen && workspaces.length > 1 && (
+            <div className="workspace-switcher-menu" role="menu">
+              {workspaces.map((workspace) => (
+                <button
+                  type="button"
+                  role="menuitem"
+                  key={workspace.id}
+                  className={
+                    workspace.id === currentWorkspaceId ? "active" : ""
+                  }
+                  onClick={() => {
+                    onWorkspaceChange?.(workspace.id);
+                    setWorkspaceMenuOpen(false);
+                  }}
+                >
+                  {workspace.name}
+                  {workspace.isPersonal ? " (Personal)" : ""}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {workspaceError && (
+          <p className="workspace-switcher-error" role="alert">
+            {workspaceError}
+          </p>
+        )}
 
         <div className="sidebar-section-label">
           WORKSPACE MENU

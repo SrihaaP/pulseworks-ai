@@ -15,6 +15,7 @@ import {
 import { AppError } from "../utils/AppError.js";
 import { normalizeTaskTitle } from "../utils/sanitizeText.js";
 import { uploadTaskImage } from "../services/cloudinary.js";
+import { createTaskActivity } from "../services/taskActivity.js";
 
 const router = Router();
 
@@ -32,6 +33,20 @@ function parseTaskId(value) {
   }
 
   return result.data;
+}
+
+function getSocketServer(req) {
+  const io = req.app.get("io");
+
+  if (!io) {
+    throw new AppError(
+      503,
+      "ACTIVITY_SERVICE_UNAVAILABLE",
+      "Task activity service is unavailable"
+    );
+  }
+
+  return io;
 }
 
 // Admin can view all tasks; Member can view only their own tasks.
@@ -70,12 +85,20 @@ router.post(
     const attachmentUrl = req.file
       ? await uploadTaskImage(req.file.buffer)
       : "";
+    const io = getSocketServer(req);
 
     const task = await Task.create({
       ...taskData,
       owner: req.userId,
       normalizedTitle: normalizeTaskTitle(taskData.title),
       attachmentUrl,
+    });
+
+    await createTaskActivity(io, {
+      actorId: req.userId,
+      activityType: "task.created",
+      description: `Created task "${task.title}".`,
+      task,
     });
 
     return res.status(201).json({ data: task });
@@ -128,6 +151,8 @@ router.patch(
       throw new AppError(404, "TASK_NOT_FOUND", "Task was not found");
     }
 
+    const io = getSocketServer(req);
+
     if (req.file) {
       updates.attachmentUrl = await uploadTaskImage(req.file.buffer);
     }
@@ -141,6 +166,13 @@ router.patch(
 
     await task.save();
 
+    await createTaskActivity(io, {
+      actorId: req.userId,
+      activityType: "task.updated",
+      description: `Updated task "${task.title}".`,
+      task,
+    });
+
     return res.json({ data: task });
   }
 );
@@ -153,11 +185,21 @@ router.delete("/:taskId", async (req, res) => {
     ? { _id: taskId }
     : { _id: taskId, owner: req.userId };
 
-  const result = await Task.deleteOne(filter).exec();
+  const task = await Task.findOne(filter).exec();
 
-  if (result.deletedCount === 0) {
+  if (!task) {
     throw new AppError(404, "TASK_NOT_FOUND", "Task was not found");
   }
+
+  const io = getSocketServer(req);
+  await task.deleteOne();
+
+  await createTaskActivity(io, {
+    actorId: req.userId,
+    activityType: "task.deleted",
+    description: `Deleted task "${task.title}".`,
+    task,
+  });
 
   return res.json({
     data: {
