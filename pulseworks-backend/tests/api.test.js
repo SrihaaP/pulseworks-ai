@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, jest, test } from "@jest/globals";
 import { Writable } from "node:stream";
 import request from "supertest";
 import { v2 as cloudinary } from "cloudinary";
@@ -31,7 +31,7 @@ const messagePersistenceChecks = [];
 
 const cloudinaryOriginalUpload = cloudinary.uploader.upload_stream;
 
-before(async () => {
+beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
 
   process.env.NODE_ENV = "test";
@@ -251,7 +251,7 @@ test("workspaces endpoint returns only server-authorized memberships", async () 
   );
 });
 
-after(async () => {
+afterAll(async () => {
   cloudinary.uploader.upload_stream = cloudinaryOriginalUpload;
 
   if (disconnectDatabase) {
@@ -618,7 +618,7 @@ test("malformed JSON, invalid IDs and missing routes return structured errors", 
     .expect(404);
 });
 
-test("AI summarizer authenticates users, enforces ownership, validates requests and rate limits provider calls", async (t) => {
+test("AI summarizer authenticates users, enforces ownership, validates requests and rate limits provider calls", async () => {
   const aiOwnerRegistration = await request(app)
     .post("/api/auth/register")
     .send({
@@ -671,7 +671,7 @@ test("AI summarizer authenticates users, enforces ownership, validates requests 
   let providerCalls = 0;
   let lastProviderRequest;
 
-  t.mock.method(globalThis, "fetch", async (url, options) => {
+  jest.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
     providerCalls += 1;
     lastProviderRequest = { url, options };
 
@@ -890,7 +890,7 @@ test("Admin can access and manage tasks belonging to other users", async () => {
     .expect(404);
 });
 
-test("Admin can summarize a task owned by another Member", async (t) => {
+test("Admin can summarize a task owned by another Member", async () => {
   const memberRegistration = await request(app)
     .post("/api/auth/register")
     .send({
@@ -916,7 +916,7 @@ test("Admin can summarize a task owned by another Member", async (t) => {
   const memberTaskId = getTaskId(memberTaskResponse);
   assert.ok(memberTaskId);
 
-  t.mock.method(globalThis, "fetch", async () => {
+  jest.spyOn(globalThis, "fetch").mockImplementation(async () => {
     return new Response(
       JSON.stringify({
         choices: [
