@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { summarizeTask } from "../services/aiApi";
+import TaskDocuments from "./TaskDocuments";
 import "./ai-summary.css";
 
 function TaskCard({ task, onStatusChange, onDeleteTask }) {
@@ -164,6 +165,8 @@ function TaskCard({ task, onStatusChange, onDeleteTask }) {
           )}
         </div>
       )}
+
+      <TaskDocuments taskId={task.id} />
 
       <div className="task-card-bottom">
         <span className="task-status-label">STATUS</span>

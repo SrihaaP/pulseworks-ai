@@ -10,6 +10,8 @@ let connectDatabase;
 let disconnectDatabase;
 let User;
 let Task;
+let Document;
+let DocumentChunk;
 let Activity;
 let Notification;
 let Message;
@@ -32,7 +34,11 @@ const messagePersistenceChecks = [];
 const cloudinaryOriginalUpload = cloudinary.uploader.upload_stream;
 
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create();
+  mongoServer = await MongoMemoryServer.create({
+    instance: {
+      launchTimeout: 60000,
+    },
+  });
 
   process.env.NODE_ENV = "test";
   process.env.PORT = "4000";
@@ -47,11 +53,19 @@ beforeAll(async () => {
 
   process.env.OPENROUTER_API_KEY = "test-openrouter-key";
   process.env.OPENROUTER_MODEL = "openrouter/free";
+  process.env.OPENROUTER_EMBEDDING_MODEL =
+    "openai/text-embedding-3-small";
+  process.env.EMBEDDING_DIMENSIONS = "64";
+  process.env.ATLAS_VECTOR_INDEX = "document_chunk_vector_index";
 
   const appModule = await import("../src/app.js");
   const databaseModule = await import("../src/config/database.js");
   const userModule = await import("../src/models/User.js");
   const taskModule = await import("../src/models/Task.js");
+  const documentModule = await import("../src/models/Document.js");
+  const documentChunkModule = await import(
+    "../src/models/DocumentChunk.js"
+  );
   const activityModule = await import("../src/models/Activity.js");
   const notificationModule = await import("../src/models/Notification.js");
   const messageModule = await import("../src/models/Message.js");
@@ -69,6 +83,8 @@ beforeAll(async () => {
   disconnectDatabase = databaseModule.disconnectDatabase;
   User = userModule.User;
   Task = taskModule.Task;
+  Document = documentModule.Document;
+  DocumentChunk = documentChunkModule.DocumentChunk;
   Activity = activityModule.Activity;
   Notification = notificationModule.Notification;
   Message = messageModule.Message;
@@ -112,6 +128,8 @@ beforeAll(async () => {
   await connectDatabase();
   await User.init();
   await Task.init();
+  await Document.init();
+  await DocumentChunk.init();
   await Activity.init();
   await Notification.init();
   await Message.init();
@@ -1521,3 +1539,285 @@ test("team membership changes refresh connected socket workspace rooms", async (
   await refreshSocketWorkspaceMemberships(io);
   assert.ok(!socket.rooms.has(`workspace:${workspaceId}`));
 });
+
+test("PDF document RAG validates, stores, retrieves, and cites authorized content", async () => {
+  const {
+    extractPdfText,
+    chunkDocumentPages,
+    retrieveDocumentChunks,
+    buildSourceCitations,
+  } = await import("../src/services/documentService.js");
+  const { generateEmbeddings } = await import("../src/services/aiService.js");
+
+  const pdfBuffer = createTestPdf("PulseWorks RAG test document");
+  const extracted = await extractPdfText(pdfBuffer);
+
+  assert.equal(extracted.pageCount, 1);
+  assert.match(extracted.pages[0].text, /PulseWorks RAG test document/);
+
+  const chunks = chunkDocumentPages(
+    [{ pageNumber: 1, text: "abcdefghijklmno" }],
+    8,
+    3
+  );
+  assert.ok(chunks.length > 1);
+  assert.equal(chunks[1].text.slice(0, 3), chunks[0].text.slice(-3));
+
+  const crossPageChunks = chunkDocumentPages(
+    [
+      { pageNumber: 1, text: "abcdefghij" },
+      { pageNumber: 2, text: "klmnopqrst" },
+    ],
+    8,
+    3
+  );
+  assert.ok(
+    crossPageChunks.some(
+      (chunk) => chunk.pageNumbers.length > 1
+    )
+  );
+
+  const embeddingResponse = () =>
+    new Response(
+      JSON.stringify({
+        data: [{ embedding: Array(64).fill(0.1) }],
+      }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+
+  const fetchSpy = jest
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => embeddingResponse());
+
+  const generated = await generateEmbeddings(["test"]);
+  assert.equal(generated.length, 1);
+  assert.equal(generated[0].length, 64);
+  assert.ok(generated[0].every((value) => value === 0.1));
+
+  const ragTaskResponse = await request(app)
+    .post("/api/tasks")
+    .set("Cookie", ownerCookie)
+    .send({
+      title: "RAG document task",
+      description: "Document question testing",
+    })
+    .expect(201);
+  const ragTaskId = getTaskId(ragTaskResponse);
+
+  const uploaded = await request(app)
+    .post(`/api/tasks/${ragTaskId}/documents`)
+    .set("Cookie", ownerCookie)
+    .attach("document", pdfBuffer, {
+      filename: "rag-test.pdf",
+      contentType: "application/pdf",
+    })
+    .expect(201);
+
+  const documentId = uploaded.body.data.id;
+  assert.equal(uploaded.body.data.fileName, "rag-test.pdf");
+  assert.equal(uploaded.body.data.pageCount, 1);
+  assert.equal(uploaded.body.data.status, "ready");
+
+  const storedDocument = await Document.findById(documentId).exec();
+  const storedChunks = await DocumentChunk.find({
+    document: documentId,
+  }).exec();
+
+  assert.ok(storedDocument.fileData.length > 0);
+  assert.equal(storedChunks.length, 1);
+  assert.equal(storedChunks[0].embedding.length, 64);
+  assert.ok(
+    Array.from(storedChunks[0].embedding).every((value) => value === 0.1)
+  );
+
+  const invalidPdf = await request(app)
+    .post(`/api/tasks/${ragTaskId}/documents`)
+    .set("Cookie", ownerCookie)
+    .attach("document", Buffer.from("not a pdf"), {
+      filename: "invalid.pdf",
+      contentType: "application/pdf",
+    })
+    .expect(400);
+  assert.equal(invalidPdf.body.error.code, "INVALID_PDF");
+
+  const oversizedPdf = await request(app)
+    .post(`/api/tasks/${ragTaskId}/documents`)
+    .set("Cookie", ownerCookie)
+    .attach(
+      "document",
+      Buffer.alloc(10 * 1024 * 1024 + 1),
+      {
+        filename: "oversized.pdf",
+        contentType: "application/pdf",
+      }
+    )
+    .expect(413);
+  assert.equal(oversizedPdf.body.error.code, "FILE_TOO_LARGE");
+
+  const authorized = await request(app)
+    .get(`/api/tasks/${ragTaskId}/documents/${documentId}`)
+    .set("Cookie", ownerCookie)
+    .expect(200);
+  assert.equal(authorized.body.data.fileName, "rag-test.pdf");
+
+  const outsiderRegistration = await request(app)
+    .post("/api/auth/register")
+    .send({
+      email: "rag-outsider@example.com",
+      password: "correct-horse-battery",
+      displayName: "RAG Outsider",
+    })
+    .expect(201);
+  const outsiderCookie = getCookie(outsiderRegistration);
+
+  await request(app)
+    .get(`/api/tasks/${ragTaskId}/documents/${documentId}`)
+    .set("Cookie", outsiderCookie)
+    .expect(404);
+
+  const aggregateSpy = jest
+    .spyOn(DocumentChunk, "aggregate")
+    .mockResolvedValue([
+      {
+        text: "PulseWorks RAG test document",
+        documentName: "rag-test.pdf",
+        pageNumber: 1,
+        pageNumbers: [1],
+        chunkIndex: 0,
+        score: 0.9,
+      },
+    ]);
+
+  fetchSpy.mockImplementation(async (url) => {
+    if (String(url).includes("/embeddings")) {
+      return embeddingResponse();
+    }
+
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content:
+                "The document contains a PulseWorks RAG test document [1].",
+            },
+          },
+        ],
+      }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+  });
+
+  const answer = await request(app)
+    .post(
+      `/api/tasks/${ragTaskId}/documents/${documentId}/questions`
+    )
+    .set("Cookie", ownerCookie)
+    .send({ question: "What does the document contain?" })
+    .expect(200);
+
+  assert.equal(answer.body.data.retrieved, true);
+  assert.match(answer.body.data.answer, /\[1\]/);
+  assert.deepEqual(answer.body.data.sources, [
+    {
+      citation: "[1]",
+      documentName: "rag-test.pdf",
+      pageNumber: 1,
+      chunkIndex: 0,
+    },
+  ]);
+
+  aggregateSpy.mockResolvedValue([]);
+  const emptyAnswer = await request(app)
+    .post(
+      `/api/tasks/${ragTaskId}/documents/${documentId}/questions`
+    )
+    .set("Cookie", ownerCookie)
+    .send({ question: "What is not in the document?" })
+    .expect(200);
+
+  assert.equal(emptyAnswer.body.data.retrieved, false);
+  assert.deepEqual(emptyAnswer.body.data.sources, []);
+  assert.match(emptyAnswer.body.data.answer, /could not find relevant/i);
+
+  await assert.rejects(
+    retrieveDocumentChunks({
+      question: "Missing vector configuration",
+      owner: ownerId,
+      task: ragTaskId,
+      document: documentId,
+      vectorIndexName: "",
+    }),
+    (error) => error.code === "VECTOR_SEARCH_NOT_CONFIGURED"
+  );
+
+  assert.deepEqual(
+    buildSourceCitations([
+      {
+        documentName: "rag-test.pdf",
+        pageNumber: 1,
+        chunkIndex: 0,
+      },
+      {
+        documentName: "rag-test.pdf",
+        pageNumber: 1,
+        chunkIndex: 1,
+      },
+    ]),
+    [
+      {
+        citation: "[1]",
+        documentName: "rag-test.pdf",
+        pageNumber: 1,
+        chunkIndex: 0,
+      },
+      {
+        citation: "[2]",
+        documentName: "rag-test.pdf",
+        pageNumber: 1,
+        chunkIndex: 1,
+      },
+    ]
+  );
+
+  aggregateSpy.mockRestore();
+  fetchSpy.mockRestore();
+});
+
+function createTestPdf(text) {
+  const escapedText = text.replace(/([\\()])/g, "\\$1");
+  const stream = `BT /F1 12 Tf 72 720 Td (${escapedText}) Tj ET`;
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n",
+    `4 0 obj\n<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream\nendobj\n`,
+    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+  ];
+
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+
+  for (const object of objects) {
+    offsets.push(Buffer.byteLength(pdf, "binary"));
+    pdf += object;
+  }
+
+  const xrefOffset = Buffer.byteLength(pdf, "binary");
+  pdf += `xref\n0 ${objects.length + 1}\n`;
+  pdf += "0000000000 65535 f \n";
+
+  for (const offset of offsets.slice(1)) {
+    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  }
+
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+
+  return Buffer.from(pdf, "binary");
+}

@@ -32,8 +32,8 @@ export function errorHandler(error, _req, res, next) {
   } else if (error instanceof multer.MulterError) {
     responseError =
       error.code === "LIMIT_FILE_SIZE"
-        ? new AppError(413, "FILE_TOO_LARGE", "Image files cannot exceed 5 MB")
-        : new AppError(400, "INVALID_FILE_UPLOAD", "The image attachment could not be processed");
+        ? new AppError(413, "FILE_TOO_LARGE", "Attachment file exceeds the allowed size")
+        : new AppError(400, "INVALID_FILE_UPLOAD", "The attachment could not be processed");
   } else if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 500) {
     responseError = new AppError(
       error.status,

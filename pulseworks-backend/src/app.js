@@ -7,6 +7,7 @@ import cookieParser from "cookie-parser";
 import { env } from "./config/env.js";
 import authRoutes from "./routes/auth.js";
 import taskRoutes from "./routes/tasks.js";
+import documentRoutes from "./routes/documents.js";
 import projectRoutes from "./routes/projects.js";
 import teamRoutes from "./routes/team.js";
 import aiRoutes from "./routes/ai.js";
@@ -67,6 +68,7 @@ app.use(
 );
 
 app.use("/api/tasks", taskRoutes);
+app.use("/api/tasks", documentRoutes);
 app.use("/api/projects", projectRoutes);
 app.use("/api/team", teamRoutes);
 app.use("/api/ai", aiRoutes);

@@ -40,6 +40,19 @@ const envSchema = z.object({
 
   OPENROUTER_API_KEY: optionalCloudinaryValue,
   OPENROUTER_MODEL: z.string().trim().min(1).default("openrouter/free"),
+  OPENROUTER_EMBEDDING_MODEL: z
+    .string()
+    .trim()
+    .min(1)
+    .default("openai/text-embedding-3-small"),
+
+  PDF_MAX_SIZE_MB: z.coerce.number().int().min(1).max(50).default(10),
+  PDF_CHUNK_SIZE: z.coerce.number().int().min(300).max(8000).default(1200),
+  PDF_CHUNK_OVERLAP: z.coerce.number().int().min(0).max(1000).default(150),
+  EMBEDDING_DIMENSIONS: z.coerce.number().int().min(64).max(4096).default(1536),
+  ATLAS_VECTOR_INDEX: optionalCloudinaryValue,
+  VECTOR_NUM_CANDIDATES: z.coerce.number().int().min(10).max(1000).default(100),
+  VECTOR_SCORE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.65),
 
   CORS_ORIGINS: z
     .string()

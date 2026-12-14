@@ -1,0 +1,152 @@
+.document-qa {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.document-qa-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.document-qa-heading > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.document-qa-heading strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.document-qa-heading span,
+.document-qa-state {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.document-upload-button,
+.document-question-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.document-upload-button {
+  padding: 8px 10px;
+}
+
+.document-question-button {
+  padding: 9px 12px;
+  margin-top: 8px;
+  background: var(--primary);
+  color: #fff;
+}
+
+.document-upload-button:disabled,
+.document-question-button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.document-question-form {
+  display: grid;
+  gap: 7px;
+}
+
+.document-question-form label {
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.document-question-form select,
+.document-question-form textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.document-question-form select {
+  padding: 8px 10px;
+}
+
+.document-question-form textarea {
+  padding: 9px 10px;
+  resize: vertical;
+}
+
+.document-qa-state,
+.document-qa-error {
+  margin: 10px 0 0;
+}
+
+.document-qa-error {
+  color: #b33a3a;
+  font-size: 11px;
+}
+
+.document-answer {
+  margin-top: 12px;
+  padding: 11px;
+  border-radius: 9px;
+  background: var(--primary-soft);
+  color: var(--text);
+}
+
+.document-answer > strong {
+  font-size: 12px;
+}
+
+.document-answer p {
+  margin: 7px 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.document-sources {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  color: var(--muted);
+}
+
+.document-sources span {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.document-sources small {
+  font-size: 10px;
+}
+
+.document-spinner {
+  animation: document-spin 0.8s linear infinite;
+}
+
+@keyframes document-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
